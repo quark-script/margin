@@ -4,6 +4,7 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import { supabase } from "../lib/supabase";
 import { PAGE_COLUMNS, type Block, type Page } from "../lib/types";
 import { blocksToText } from "../lib/text";
+import { report } from "../lib/report";
 import { deleteLocalFilesExcept, LOCAL_ID, LOCAL_PREFIX, localFile, rememberUpload } from "../lib/local";
 import { STORAGE_LIMIT_BYTES, storageUsed, uploadToStorage } from "../lib/media";
 import { deleteDocsOf, hasDirtyDocs, readDocIndex, type DocEntry } from "../lib/docs/keys";
@@ -894,7 +895,7 @@ export const usePages = create<State>((set, get) => {
       } catch (e) {
         if (wantFull) fullDue = true;
         const msg = e instanceof Error ? e.message : (e as { message?: string })?.message ?? String(e);
-        console.error("[sync]", e);
+        report("[sync]", e); // a warning when the request got no answer (offline, the page reloading)
         set({ status: navigator.onLine ? "error" : "offline", lastError: msg });
       } finally {
         persist();

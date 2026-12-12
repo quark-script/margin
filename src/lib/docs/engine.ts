@@ -3,6 +3,7 @@ import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwareness
 import { del as idbDel, get as idbGet, set as idbSet, setMany } from "idb-keyval";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { supabase } from "../supabase";
+import { report } from "../report";
 import { blocksToText } from "../text";
 import type { Block } from "../types";
 import { LOCAL_ID, LOCAL_PREFIX, localFile, rememberUpload } from "../local";
@@ -93,10 +94,6 @@ const svMax = (a: SV, b: SV): SV => {
   b.forEach((clock, client) => out.set(client, Math.max(clock, out.get(client) ?? 0)));
   return out;
 };
-/** A request that got no answer (offline, or the page unloading mid-request) is retried, not an error. */
-const noAnswer = (e: unknown) =>
-  !navigator.onLine || /Failed to fetch|NetworkError|Load failed/i.test(String((e as { message?: unknown })?.message ?? e));
-const report = (what: string, e: unknown) => (noAnswer(e) ? console.warn : console.error)(what, e);
 /** Does `a` have changes `b` lacks? (Deletions don't show in state vectors.) */
 const svAhead = (a: SV, b: SV) => [...a].some(([client, clock]) => clock > (b.get(client) ?? 0));
 
@@ -484,6 +481,11 @@ class LiveDoc {
         this.forceMirror = false;
         this.mirrorDue = !r.mirrored;
         if (this.mirrorDue) this.schedulePull(300); // the pull writes the readable copy
+      } else if (!this.rec.dirty) {
+        // Sent while typing (by a sync, or the longest wait), and nothing came after: no send with
+        // the readable copy follows, so once typing pauses, a pull writes it.
+        this.mirrorDue = true;
+        if (!this.timers.pull) this.schedulePull(Math.max(300, this.lastEditAt + PUSH_IDLE_MS - Date.now()));
       }
       void this.writeNow();
       if (this.rec.dirty) this.schedulePush();
@@ -1025,6 +1027,7 @@ class LiveDoc {
       .then(() =>
         this.serial(async () => {
           if (this.refs > 0) return;
+          this.forceMirror = true; // the last send: no typing follows, so the readable copy goes with it
           await this.pushNow();
           // A send that wasn't on top of the server's latest leaves the fetch, and the readable
           // copy, to a pull that won't come once this closes: do it now.
