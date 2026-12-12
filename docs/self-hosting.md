@@ -1,8 +1,8 @@
 # Self-hosting
 
-Margin needs a [Supabase](https://supabase.com) project (database, sign-in, file storage and
-three edge functions) and a host for the app. The MCP server for AI apps runs as Vercel functions;
-everything else is a static site.
+Margin needs a [Supabase](https://supabase.com) project (database, sign-in, file storage, realtime
+and three edge functions) and a host for the app. The MCP server for AI apps runs as Vercel
+functions; everything else is a static site.
 
 ## 1. Supabase project
 
@@ -12,11 +12,20 @@ everything else is a static site.
 3. **Project Settings > Data API**: add `notes` to the exposed schemas.
 4. **Authentication > URL Configuration**: set the Site URL to your app's address, and add
    `https://your-address/**` to the redirect URLs.
-5. **Authentication > Emails**: optionally use the templates in
+5. **Authentication > Emails > SMTP Settings**: set up custom SMTP with any email provider
+   (Resend, which sends the invitations, works too). Supabase's built-in sender only emails your
+   organization's team members, two an hour, so without it nobody else gets their sign-up or
+   password reset email. Then raise the email limit in **Authentication > Rate Limits**, which
+   starts at 30 an hour.
+6. **Authentication > Emails**: optionally use the templates in
    [`supabase/templates`](../supabase/templates), which also has a script that uploads them.
-6. **Authentication > Sign In / Providers**: email works as is. For Google sign-in, add a Google
+7. **Authentication > Sign In / Providers**: email works as is. For Google sign-in, add a Google
    OAuth client. For a CAPTCHA on sign-up and sign-in, turn on CAPTCHA protection with
    Cloudflare Turnstile and set `VITE_TURNSTILE_SITE_KEY` in the app.
+8. **Realtime > Settings**: leave **Allow public access to channels** on (the default). Sync
+   between a person's devices listens on a public channel, where row level security still decides
+   what reaches them; pages edited together use private channels, checked by the policies
+   `schema.sql` creates.
 
 ## 2. Edge functions
 
@@ -50,8 +59,10 @@ also goes into the canonical addresses, link previews, `robots.txt` and the site
 On Vercel: import the repository (Vite is detected), add the same variables under
 **Settings > Environment Variables**, and deploy. [`vercel.json`](../vercel.json) sends every
 page to the app, serves the pre-rendered public pages, keeps app pages out of search results and
-routes the MCP server. On another host, do the same: `/agents` and `/privacy` serve `agents.html`
-and `privacy.html`, everything else that isn't a file serves `index.html`.
+routes the MCP server. Its `regions` runs the MCP server in Mumbai (`bom1`): change it to the
+Vercel region nearest your Supabase project. On another host, do the same: `/agents` and
+`/privacy` serve `agents.html` and `privacy.html`, everything else that isn't a file serves
+`index.html`.
 
 Edit [`src/pages/Privacy.tsx`](../src/pages/Privacy.tsx) to describe your instance and give your
 own contact address, and replace `public/og.png`, the image link previews show.
@@ -76,7 +87,8 @@ Node runtime can load.
 
 Free Supabase projects pause after a week without activity.
 [`.github/workflows/keep-supabase-awake.yml`](../.github/workflows/keep-supabase-awake.yml) calls
-`/api/health` every three days; set the `SITE_URL` repository variable to your address.
+`/api/health` every three days; set the `SITE_URL` repository variable to your address, or it
+calls margin.dhanpulse.in instead of yours.
 
 ## Updating
 
