@@ -6,6 +6,7 @@ import { PAGE_COLUMNS, type Block, type Page } from "../lib/types";
 import { blocksToText } from "../lib/text";
 import { deleteLocalFilesExcept, LOCAL_ID, LOCAL_PREFIX, localFile, rememberUpload } from "../lib/local";
 import { STORAGE_LIMIT_BYTES, storageUsed, uploadToStorage } from "../lib/media";
+import { deleteDocsOf, hasDirtyDocs, readDocIndex, type DocEntry } from "../lib/docs/keys";
 import { invitesCovering, shareCovering, useShares } from "./shares";
 import { useUi } from "./ui";
 
@@ -15,7 +16,11 @@ import { useUi } from "./ui";
  * - Every change lands in memory + IndexedDB immediately, so the UI never waits on the network.
  * - Changed page ids go into `dirty`; a debounced flush upserts them to Supabase.
  * - Remote changes (pull on start/focus + realtime) are applied only to pages with no pending
- *   local edits, so you never lose what you just typed. Last write wins per page.
+ *   local edits, so you never lose what you just typed. Last write wins per field of the row.
+ * - A page's body is a document that merges edits from everyone and every device
+ *   (src/lib/docs). Rows carry it only for a page made on this device, until
+ *   the server has it; after that it changes through its document, and `content` here is the
+ *   document's readable copy.
  * - With "Sync all pages" off, only pages shared with others go up and come down; the rest stay
  *   dirty on this device until it's turned on. A page that isn't on the server yet goes up too
  *   when a shared page is put inside it (the server needs it), without being shared.
@@ -30,8 +35,13 @@ type State = {
   pages: Record<string, Page>;
   dirty: Record<string, true>;
   deletions: Record<string, true>;
-  /** Bumped when a page's content changes from another device, so the open editor reloads. */
-  revs: Record<string, number>;
+  /**
+   * Pages whose rows go up with their content: made on this device ("new") and not on the server
+   * yet, or edited in a version of Margin from before documents ("legacy").
+   */
+  withContent: Record<string, "new" | "legacy">;
+  /** Pages with a document on this device, and whether it holds edits the server hasn't got. */
+  docs: Record<string, DocEntry>;
   status: SyncStatus;
   lastError: string | null;
   /**
@@ -51,9 +61,10 @@ type State = {
 
   createPage: (parentId: string | null, patch?: Partial<Page>) => string;
   updatePage: (id: string, patch: Partial<Page>) => void;
+  /** Replace a page's content (an import, a restore). On a page with a document, as an edit to it. */
   setContent: (id: string, content: Block[]) => void;
-  /** Put back an earlier version: replaces title, icon and content and reloads the open editor. */
-  restoreVersion: (id: string, v: Pick<Page, "title" | "icon" | "content">) => void;
+  /** The page's document changed: its readable copy here follows. Nothing to send for it. */
+  setLocalContent: (id: string, content: Block[]) => void;
   archivePage: (id: string) => void;
   restorePage: (id: string) => void;
   deleteForever: (id: string) => void;
@@ -66,6 +77,9 @@ const keys = (uid: string) => ({
   dirty: `notes:${uid}:dirty`,
   deletions: `notes:${uid}:deletions`,
   lastSync: `notes:${uid}:lastSync`,
+  withContent: `notes:${uid}:withContent`,
+  // Set once this device has moved its copy of the account to documents (see initFor).
+  docsReady: `notes:${uid}:docsReady`,
 });
 
 // "Sync all pages", per account on this device: on, unless it was switched off here.
@@ -94,6 +108,34 @@ export function sharedWithOthers(pages: Record<string, Page>, id: string) {
 
 // Pages to upload once whatever "Sync all pages" says (see uploadNow).
 const forced = new Set<string>();
+// The same for their documents, until those are sent.
+const forcedDocs = new Set<string>();
+
+/** Pages whose documents are open in an editor (src/lib/docs keeps it). */
+export const liveDocs = new Set<string>();
+
+/**
+ * Does this page's document sync from this device? Like its row ("Sync all pages", or shared),
+ * and only once the server has the row's content: a document starts from it.
+ */
+export function docSyncs(id: string) {
+  const s = usePages.getState();
+  if (!s.userId || s.userId === LOCAL_ID || !s.pages[id] || s.withContent[id]) return false;
+  return s.syncOn || forced.has(id) || forcedDocs.has(id) || sharedWithOthers(s.pages, id);
+}
+
+/** A page's document reached the server. */
+export const docSyncDone = (id: string) => forcedDocs.delete(id);
+
+type DocHooks = { rowChanged: (id: string, content: Block[]) => void; reset: (uid: string) => Promise<void> };
+let docHooks: DocHooks | null = null;
+/** The document engine, once loaded, hears about rows and sign-outs. */
+export const setDocHooks = (hooks: DocHooks) => void (docHooks = hooks);
+
+type Engine = typeof import("../lib/docs/engine");
+let engine: Engine | null = null;
+// Loaded on first use: it brings Yjs along.
+const docEngine = (): Promise<Engine> => import("../lib/docs/engine").then((m) => (engine = m));
 
 /** Addresses of the images kept on this device that these blocks show. */
 function deviceImages(blocks: Block[], out = new Set<string>()) {
@@ -169,12 +211,14 @@ let cleanupListeners: (() => void) | null = null;
 let initRun: { userId: string; promise: Promise<void> } | null = null;
 
 const nowIso = () => new Date().toISOString();
+/** The server refused a content change: the page has a document (see supabase/migrations). */
+const MDOC1 = "MDOC1";
 
 export const usePages = create<State>((set, get) => {
   const writeLocal = () => {
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = null;
-    const { userId, pages, dirty, deletions } = get();
+    const { userId, pages, dirty, deletions, withContent } = get();
     if (!userId) return;
     const k = keys(userId);
     // One transaction, so the pages and what's waiting to sync always match.
@@ -182,6 +226,7 @@ export const usePages = create<State>((set, get) => {
       [k.pages, pages],
       [k.dirty, dirty],
       [k.deletions, deletions],
+      [k.withContent, withContent],
     ]);
   };
 
@@ -215,7 +260,7 @@ export const usePages = create<State>((set, get) => {
   // so whoever opens it sees them.
   useShares.subscribe((now, before) => {
     const changed = now.shares !== before.shares || now.members !== before.members;
-    if (changed && !get().syncOn && Object.keys(get().dirty).length) scheduleFlush(300);
+    if (changed && !get().syncOn && hasPending()) scheduleFlush(300);
   });
 
   const markDirty = (ids: string[]) => {
@@ -244,25 +289,27 @@ export const usePages = create<State>((set, get) => {
   };
 
   const applyRemote = (row: Page) => {
-    const { pages, dirty, deletions, revs } = get();
+    const { pages, dirty, deletions, docs } = get();
     if (dirty[row.id] || deletions[row.id]) return;
     const local = pages[row.id];
     if (local && local.updated_at >= row.updated_at) return;
-    const contentChanged = !local || JSON.stringify(local.content) !== JSON.stringify(row.content);
-    set({
-      pages: { ...pages, [row.id]: row },
-      revs: contentChanged ? { ...revs, [row.id]: (revs[row.id] ?? 0) + 1 } : revs,
-    });
+    // An open document, or one with edits not sent yet, is ahead of the server's readable copy.
+    const live = liveDocs.has(row.id);
+    const keep = local && (live || docs[row.id]?.dirty);
+    set({ pages: { ...pages, [row.id]: keep ? { ...row, content: local.content, search_text: local.search_text } : row } });
+    if (live && JSON.stringify(local?.content) !== JSON.stringify(row.content)) docHooks?.rowChanged(row.id, row.content);
   };
 
   const removeLocal = (ids: string[]) => {
     const pages = { ...get().pages };
     const dirty = { ...get().dirty };
+    const withContent = { ...get().withContent };
     ids.forEach((id) => {
       delete pages[id];
       delete dirty[id];
+      delete withContent[id];
     });
-    set({ pages, dirty });
+    set({ pages, dirty, withContent });
   };
 
   // A page from the server that someone else can open (it may not be on this device yet).
@@ -342,6 +389,13 @@ export const usePages = create<State>((set, get) => {
     set({ deletions });
   };
 
+  // The content a page's row goes up with: what its document here was made from, if it has one
+  // (the document follows with what changed since), otherwise the page as this device has it.
+  const rowContent = async (p: Page) => {
+    const docs = engine ?? (get().docs[p.id] || liveDocs.has(p.id) ? await docEngine() : null);
+    return (docs && (await docs.seedContent(p.id))) ?? p.content ?? [];
+  };
+
   const pushDirty = async () => {
     const { pages, dirty } = get();
     const existing = Object.keys(dirty).filter((id) => pages[id]);
@@ -373,73 +427,123 @@ export const usePages = create<State>((set, get) => {
     ids.forEach((id) => levelOf(id));
     const maxLevel = Math.max(...level.values());
 
+    type Row = Omit<Page, "updated_at" | "archived_at" | "content" | "search_text"> & { content?: Block[]; search_text?: string };
+    type Saved = Pick<Page, "id" | "updated_at" | "archived_at">;
+    const upsert = (r: Row[]) => supabase.from("pages").upsert(r, { onConflict: "id" }).select("id,updated_at,archived_at");
+    // Parent deleted elsewhere (FK) or not ours (RLS).
+    const orphanError = (e: { code?: string } | null) => e?.code === "23503" || e?.code === "42501";
+
     for (let l = 0; l <= maxLevel; l++) {
       const batchIds = ids.filter((id) => level.get(id) === l);
       if (!batchIds.length) continue;
-      const { batch, snapshotVersions } = await saveFirst(() => ({
+      const { batch, snapshotVersions, carry } = await saveFirst(() => ({
         batch: batchIds.map((id) => get().pages[id]).filter((p): p is Page => !!p), // deleted meanwhile
         snapshotVersions: new Map(batchIds.map((id) => [id, versions.get(id) ?? 0])),
+        carry: new Map(batchIds.filter((id) => get().withContent[id]).map((id) => [id, get().withContent[id]])),
       }));
       if (!batch.length) continue;
-      const rows = await Promise.all(
+
+      // A row the server doesn't have would come back without its content (deleted on another
+      // device meanwhile, and edited here): it goes up with it, as it did before documents.
+      const unsure = batch.filter((p) => !carry.has(p.id) && p.content?.length).map((p) => p.id);
+      for (let i = 0; i < unsure.length; i += 100) {
+        const some = unsure.slice(i, i + 100);
+        const { data, error } = await supabase.from("pages").select("id").in("id", some);
+        if (error) throw error;
+        const there = new Set(((data ?? []) as { id: string }[]).map((r) => r.id));
+        some.forEach((id) => !there.has(id) && carry.set(id, "new"));
+      }
+
+      const rows: Row[] = await Promise.all(
         batch.map(async (p) => {
-          return {
+          const row: Row = {
             id: p.id,
             owner_id: p.owner_id,
             parent_id: p.parent_id,
             title: p.title,
             icon: p.icon,
-            content: await withUploadedImages(p.content ?? [], p.owner_id),
-            search_text: p.search_text,
             position: p.position,
             is_favorite: p.is_favorite,
             is_archived: p.is_archived,
             created_at: p.created_at,
           };
+          if (!carry.has(p.id)) return row;
+          const content = await withUploadedImages(await rowContent(p), p.owner_id);
+          return { ...row, content, search_text: blocksToText(content) };
         }),
       );
 
-      const upsert = (r: typeof rows) =>
-        supabase.from("pages").upsert(r, { onConflict: "id" }).select("id,updated_at,archived_at");
-      let { data, error } = await upsert(rows);
-
-      // Parent was deleted elsewhere (FK) or isn't ours (RLS). One bad row fails the whole batch,
-      // so retry row by row and re-home only the rows that fail at the root; they go up next sync.
-      // With "Sync all pages" off, the parent may just not be on the server yet: it goes up first.
-      const orphanError = (e: { code?: string } | null) => e?.code === "23503" || e?.code === "42501";
+      // Rows with content and rows without go separately: one call gives all its rows the same
+      // columns, and a missing one would be written as empty.
+      const data: Saved[] = [];
+      const intoDocs: string[] = [];
       let orphaned = false;
-      if (orphanError(error)) {
-        data = [];
-        error = null;
-        for (const row of rows) {
-          const res = await upsert([row]);
+      for (const group of [rows.filter((r) => r.content), rows.filter((r) => !r.content)]) {
+        if (!group.length) continue;
+        const first = await upsert(group);
+        if (!first.error) {
+          data.push(...((first.data ?? []) as Saved[]));
+          continue;
+        }
+        if (!orphanError(first.error) && first.error.code !== MDOC1) throw first.error;
+        // One bad row fails the whole batch, so retry row by row and re-home only the rows that
+        // fail at the root; they go up next sync. With "Sync all pages" off, the parent may just
+        // not be on the server yet: it goes up first.
+        for (const row of group) {
+          let res = await upsert([row]);
+          if (res.error?.code === MDOC1 && row.content) {
+            // The page has a document on the server already: the row goes without its content,
+            // and the content goes into the document as an edit.
+            const { content: _c, search_text: _s, ...bare } = row;
+            res = await upsert([bare]);
+            if (!res.error) intoDocs.push(row.id);
+          }
           const p = get().pages[row.id];
           if (orphanError(res.error) && p?.parent_id) {
             if (!get().syncOn && get().pages[p.parent_id] && get().dirty[p.parent_id]) forced.add(p.parent_id);
             else set({ pages: { ...get().pages, [row.id]: { ...p, parent_id: null } } });
             orphaned = true;
           } else if (res.error) {
-            error = res.error;
-            break;
+            throw res.error;
           } else {
-            data.push(...(res.data ?? []));
+            data.push(...((res.data ?? []) as Saved[]));
           }
         }
       }
-      if (error) throw error;
       if (orphaned) syncAgain = true;
+
+      // Content an older version of Margin saved here goes into the page's document. Until it's
+      // there, the page stays waiting with it.
+      for (const id of intoDocs) {
+        const kind = carry.get(id);
+        const p = get().pages[id];
+        if (!p) continue;
+        // A page made here whose document is on this device: the document merges by itself.
+        if (kind === "new" && get().docs[id]) continue;
+        const { [id]: _was, ...rest } = get().withContent;
+        set({ withContent: rest });
+        try {
+          const saved = await (await docEngine()).applyContent(id, p.content ?? [], { strict: true, merge: true });
+          if (!saved) throw new Error("Couldn't save this page's changes yet.");
+        } catch (e) {
+          if (get().pages[id]) set({ withContent: { ...get().withContent, [id]: kind ?? "legacy" } });
+          throw e;
+        }
+      }
 
       const nextPages = { ...get().pages };
       const nextDirty = { ...get().dirty };
-      for (const r of (data ?? []) as Pick<Page, "id" | "updated_at" | "archived_at">[]) {
+      const nextWith = { ...get().withContent };
+      for (const r of data) {
         if (!nextPages[r.id]) continue;
         if ((versions.get(r.id) ?? 0) === snapshotVersions.get(r.id)) {
           delete nextDirty[r.id];
+          delete nextWith[r.id];
           forced.delete(r.id);
           nextPages[r.id] = { ...nextPages[r.id], updated_at: r.updated_at, archived_at: r.archived_at };
         }
       }
-      set({ pages: nextPages, dirty: nextDirty });
+      set({ pages: nextPages, dirty: nextDirty, withContent: nextWith });
       // Children of a re-homed page would fail the same way; let the next sync take them.
       if (orphaned) return;
     }
@@ -476,7 +580,8 @@ export const usePages = create<State>((set, get) => {
     pages: {},
     dirty: {},
     deletions: {},
-    revs: {},
+    withContent: {},
+    docs: {},
     status: "idle",
     lastError: null,
     syncOn: true,
@@ -502,12 +607,15 @@ export const usePages = create<State>((set, get) => {
       if (persistTimer) clearTimeout(persistTimer);
       if (uid) {
         const k = keys(uid);
-        await delMany([k.pages, k.dirty, k.deletions, k.lastSync]);
+        await delMany([k.pages, k.dirty, k.deletions, k.lastSync, k.withContent, k.docsReady]);
       }
       versions.clear();
       forced.clear();
+      forcedDocs.clear();
       fullDue = false;
-      set({ userId: null, loaded: false, pages: {}, dirty: {}, deletions: {}, revs: {}, status: "idle" });
+      set({ userId: null, loaded: false, pages: {}, dirty: {}, deletions: {}, withContent: {}, docs: {}, status: "idle" });
+      // The pages' documents, once nothing saves them for this account any more.
+      if (uid && uid !== LOCAL_ID) await (docHooks ? docHooks.reset(uid) : deleteDocsOf(uid));
     },
 
     sync: () => doSync(false),
@@ -536,17 +644,21 @@ export const usePages = create<State>((set, get) => {
       const adopted: Record<string, Page> = {};
       for (const p of local) adopted[p.id] = { ...p, owner_id: uid, position: p.parent_id ? p.position : top + p.position };
       if (local.length) {
-        set({ pages: { ...get().pages, ...adopted } });
+        const fresh = Object.fromEntries(Object.keys(adopted).map((id) => [id, "new" as const]));
+        set({ pages: { ...get().pages, ...adopted }, withContent: { ...get().withContent, ...fresh } });
         markDirty(Object.keys(adopted));
         persist();
         scheduleFlush(0);
       }
-      await delMany([k.pages, k.dirty, k.deletions, k.lastSync]);
+      await delMany([k.pages, k.dirty, k.deletions, k.lastSync, k.withContent, k.docsReady]);
       return { pages: local.length };
     },
 
     async uploadNow(ids) {
-      ids.forEach((id) => forced.add(id));
+      ids.forEach((id) => {
+        forced.add(id);
+        forcedDocs.add(id);
+      });
       markDirty(ids);
       persist();
       const end = Date.now() + 20_000;
@@ -554,7 +666,11 @@ export const usePages = create<State>((set, get) => {
         await doSync(false);
         if (ids.some((id) => get().dirty[id])) await new Promise((r) => setTimeout(r, 300));
       }
-      return !ids.some((id) => get().dirty[id]);
+      if (ids.some((id) => get().dirty[id])) return false;
+      // Then what their documents have that the server hasn't.
+      if (ids.some((id) => get().docs[id]?.dirty)) await (await docEngine()).pushDocs(ids).catch(() => {});
+      ids.forEach((id) => !get().docs[id]?.dirty && forcedDocs.delete(id));
+      return !ids.some((id) => get().docs[id]?.dirty);
     },
 
     createPage(parentId, patch = {}) {
@@ -579,7 +695,9 @@ export const usePages = create<State>((set, get) => {
         updated_at: now,
         ...patch,
       };
-      set({ pages: { ...pages, [page.id]: page } });
+      // Its row carries its content until the server has the page.
+      const withContent = userId === LOCAL_ID ? get().withContent : { ...get().withContent, [page.id]: "new" as const };
+      set({ pages: { ...pages, [page.id]: page }, withContent });
       markDirty([page.id]);
       persist();
       scheduleFlush(300);
@@ -596,33 +714,33 @@ export const usePages = create<State>((set, get) => {
     },
 
     setContent(id, content) {
-      const p = get().pages[id];
+      const { pages, userId, withContent, docs } = get();
+      const p = pages[id];
       if (!p) return;
-      set({
-        pages: {
-          ...get().pages,
-          [id]: { ...p, content, search_text: blocksToText(content), updated_at: nowIso() },
-        },
-      });
-      markDirty([id]);
-      persist();
-      scheduleFlush();
+      // Without an account, or a page only this device has and with no document yet: the row
+      // carries the content.
+      if (userId === LOCAL_ID || (withContent[id] && !docs[id] && !liveDocs.has(id))) {
+        set({ pages: { ...pages, [id]: { ...p, content, search_text: blocksToText(content), updated_at: nowIso() } } });
+        markDirty([id]);
+        persist();
+        scheduleFlush();
+        return;
+      }
+      // Otherwise it's an edit to the page's document, which everyone on the page sees.
+      get().setLocalContent(id, content);
+      void docEngine()
+        .then((e) => e.applyContent(id, content))
+        .catch((e) => {
+          console.error("[docs] apply", e);
+          useUi.getState().notify("Couldn't save the new content of this page. Try again.");
+        });
     },
 
-    restoreVersion(id, v) {
+    setLocalContent(id, content) {
       const p = get().pages[id];
-      if (!p) return;
-      const content = v.content ?? [];
-      set({
-        pages: {
-          ...get().pages,
-          [id]: { ...p, title: v.title, icon: v.icon, content, search_text: blocksToText(content), updated_at: nowIso() },
-        },
-        revs: { ...get().revs, [id]: (get().revs[id] ?? 0) + 1 },
-      });
-      markDirty([id]);
+      if (!p || p.content === content) return;
+      set({ pages: { ...get().pages, [id]: { ...p, content, search_text: blocksToText(content) } } });
       persist();
-      scheduleFlush(0);
     },
 
     archivePage(id) {
@@ -675,12 +793,26 @@ export const usePages = create<State>((set, get) => {
     void channel?.unsubscribe();
     channel = null;
     const k = keys(userId);
-    const [pages, dirty, deletions] = await Promise.all([
+    const local = userId === LOCAL_ID;
+    const [pages, dirty, deletions, savedWithContent, docsReady, docIndex] = await Promise.all([
       idbGet<Record<string, Page>>(k.pages),
       idbGet<Record<string, true>>(k.dirty),
       idbGet<Record<string, true>>(k.deletions),
+      idbGet<Record<string, "new" | "legacy">>(k.withContent),
+      idbGet<boolean>(k.docsReady),
+      local ? null : readDocIndex(userId),
     ]);
-    const local = userId === LOCAL_ID;
+    let withContent = savedWithContent ?? {};
+    if (!local && !docsReady) {
+      // The first start since pages have documents: edits an older version saved here and didn't
+      // send yet go up with their content once (and into the page's document, if it has one).
+      withContent = { ...withContent };
+      for (const id of Object.keys(dirty ?? {})) if (pages?.[id] && !withContent[id]) withContent[id] = "legacy";
+      await setMany([
+        [k.withContent, withContent],
+        [k.docsReady, true],
+      ]);
+    }
     const syncOn = !local && syncPreference(userId);
     set({
       userId,
@@ -688,6 +820,8 @@ export const usePages = create<State>((set, get) => {
       pages: pages ?? {},
       dirty: dirty ?? {},
       deletions: deletions ?? {},
+      withContent,
+      docs: docIndex?.entries ?? {},
       syncOn,
       status: local ? "local" : !navigator.onLine ? "offline" : syncOn ? "idle" : "paused",
     });
@@ -713,7 +847,7 @@ export const usePages = create<State>((set, get) => {
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("pagehide", onPageHide);
     const interval = setInterval(() => {
-      if (Object.keys(get().dirty).length || Object.keys(get().deletions).length) void get().sync();
+      if (hasPending()) void get().sync();
     }, 30_000);
     cleanupListeners = () => {
       window.removeEventListener("online", onOnline);
@@ -753,6 +887,9 @@ export const usePages = create<State>((set, get) => {
         await pushDeletions();
         await pushDirty();
         await pull(uid, wantFull);
+        // Then the pages' documents: what was written here goes up, what was written elsewhere
+        // comes down, so an edit made offline later merges.
+        await (await docEngine()).syncDocs();
         set({ status: get().syncOn ? "idle" : "paused", lastError: null });
       } catch (e) {
         if (wantFull) fullDue = true;
@@ -803,10 +940,14 @@ export function ancestorsOf(pages: Record<string, Page>, id: string): Page[] {
   return out;
 }
 
-export function hasPending() {
-  const s = usePages.getState();
-  return Object.keys(s.dirty).length > 0 || Object.keys(s.deletions).length > 0;
+/** Pages with changes this device hasn't sent: rows, deletions, and edits to their documents. */
+export function pendingCount(s: Pick<State, "dirty" | "deletions" | "docs">) {
+  const ids = new Set([...Object.keys(s.dirty), ...Object.keys(s.deletions)]);
+  for (const [id, entry] of Object.entries(s.docs)) if (entry.dirty) ids.add(id);
+  return ids.size;
 }
+
+export const hasPending = () => pendingCount(usePages.getState()) > 0;
 
 /** Images that pages here show from this device only: their page hasn't synced, or they couldn't upload. */
 export async function imagesOnlyHere() {
@@ -850,11 +991,13 @@ export async function dropSignedOutCopies() {
     // Pages kept without an account belong to no account: they stay.
     if (!uid || uid === keep || uid === LOCAL_ID) continue;
     const k = keys(uid);
-    const [dirty, deletions] = await Promise.all([
+    const [dirty, deletions, docs] = await Promise.all([
       idbGet<Record<string, true>>(k.dirty),
       idbGet<Record<string, true>>(k.deletions),
+      readDocIndex(uid),
     ]);
-    if (Object.keys(dirty ?? {}).length || Object.keys(deletions ?? {}).length) continue;
-    await delMany([k.pages, k.dirty, k.deletions, k.lastSync]);
+    if (Object.keys(dirty ?? {}).length || Object.keys(deletions ?? {}).length || hasDirtyDocs(docs)) continue;
+    await delMany([k.pages, k.dirty, k.deletions, k.lastSync, k.withContent, k.docsReady]);
+    await deleteDocsOf(uid);
   }
 }

@@ -70,18 +70,24 @@ export function createBackend() {
     };
     return JSON.stringify([(row.title ?? "").trim(), row.icon ?? null, clean(row.content ?? [])]);
   }
-  function recordVersion(row, old) {
+  // jsonb equality: the same value whatever the order of its keys.
+  const canon = (x) => (Array.isArray(x) ? x.map(canon) : x && typeof x === "object" ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, canon(x[k])])) : x);
+  const same = (a, b) => JSON.stringify(canon(a ?? null)) === JSON.stringify(canon(b ?? null));
+  // notes.record_version. `doc`: a write of a document's readable copy, which carries the edits of
+  // everyone in `editors` and lands in the open version whoever it was started by.
+  function recordVersion(row, old, { doc = false, editors = [] } = {}) {
     if (old && JSON.stringify(old.content) === JSON.stringify(row.content) && old.title === row.title && (old.icon ?? null) === (row.icon ?? null)) return;
     if (!old && (!row.content || row.content.length === 0) && !row.title) return;
     const editor = cur ?? row.owner_id;
+    const eds = doc && editors.length ? editors : [editor];
     const sig = looks(row);
     const mine = versions.filter((x) => x.page_id === row.id);
     const v = mine.at(-1);
-    if (v && !v.sealed && v.edited_by === editor && Date.now() - v.savedMs < state.versionGapMs) {
+    if (v && !v.sealed && (doc || v.edited_by === editor || (v.editors ?? []).includes(editor)) && Date.now() - v.savedMs < state.versionGapMs) {
       if (mine.at(-2)?.sig === sig) versions.splice(versions.indexOf(v), 1); // back to how the version before looked
-      else Object.assign(v, { title: row.title, icon: row.icon, content: row.content, sig, saved_at: new Date().toISOString(), savedMs: Date.now() });
+      else Object.assign(v, { title: row.title, icon: row.icon, content: row.content, sig, saved_at: new Date().toISOString(), savedMs: Date.now(), editors: [...new Set([...(v.editors ?? [v.edited_by]), ...eds])].filter(Boolean) });
     } else if (v?.sig !== sig) {
-      versions.push({ id: versionSeq++, page_id: row.id, owner_id: row.owner_id, title: row.title, icon: row.icon, content: row.content, sig, edited_by: editor, saved_at: new Date().toISOString(), savedMs: Date.now(), sealed: false });
+      versions.push({ id: versionSeq++, page_id: row.id, owner_id: row.owner_id, title: row.title, icon: row.icon, content: row.content, sig, edited_by: eds.includes(editor) ? editor : eds[0], editors: eds, saved_at: new Date().toISOString(), savedMs: Date.now(), sealed: false });
     }
   }
   const state = { googleEnabled: true, googleCancel: false, versionGapMs: 600000, db, log, sockets, shares, locks, signups: 0, recovers: 0, passwordUpdated: null, failWrites(code) { failNext = code; } };
@@ -189,6 +195,138 @@ export function createBackend() {
     if (!page || !uid) return false;
     return page.owner_id === uid || members.some((m) => m.email === accounts[uid] && subtree(m.page_id).includes(pageId));
   }
+  // ---- documents: notes.page_docs / page_doc_updates and the doc_* functions ----
+  const docs = new Map(); // page_id -> { page_id, owner_id, seed_hash, last_seq, mirror_seq, updated_at }
+  const docUpdates = new Map(); // page_id -> [{ seq, data (base64), user_id }]
+  const MDOC1_MESSAGE = "This page is edited together now. Reload Margin to keep editing it.";
+  /** notes.doc_access: 'edit', 'view' or null, for the caller. */
+  function docAccess(pageId) {
+    if (!pageId || !db.get(pageId)) return null;
+    if (owns(pageId)) return "edit";
+    const g = pageGrant(pageId);
+    return g ? (g.can_edit && cur ? "edit" : "view") : null;
+  }
+  /** Run fn as this user (auth.uid() = uid). */
+  function as(uid, fn) {
+    const save = cur;
+    cur = uid;
+    try { return fn(); } finally { cur = save; }
+  }
+  const mayEditDoc = (id) => { if (!cur || docAccess(id) !== "edit") throw err("42501", 403); };
+  const tooBig = (b64) => Buffer.from(b64 ?? "", "base64").length > 4_000_000;
+  function docPull(id, after) {
+    const access = docAccess(id);
+    if (!access) return null;
+    const d = docs.get(id);
+    const ups = docUpdates.get(id) ?? [];
+    return {
+      access, seed_hash: d?.seed_hash ?? null, last_seq: d?.last_seq ?? 0, mirror_seq: d?.mirror_seq ?? 0, count: ups.length,
+      updates: ups.filter((u) => u.seq > (after ?? 0)).map((u) => ({ seq: u.seq, data: u.data })),
+    };
+  }
+  /** An UPDATE of a page row, as the database makes it: updated_at, version history, Realtime. */
+  function writeRow(id, patch, opts) {
+    const old = db.get(id);
+    const row = { ...old, ...patch, updated_at: pgNow() };
+    db.set(id, row);
+    recordVersion(row, old, opts);
+    broadcast("UPDATE", row, old);
+    return row;
+  }
+  /** notes.guard_doc_content: once a page has a document, its content changes only through it. */
+  const guarded = (id, patch) => "content" in patch && docs.has(id) && db.get(id) && !same(db.get(id).content, patch.content);
+  /** notes.doc_write_mirror: the readable copy as of update `to`, crediting whoever sent the updates after `from`. */
+  function writeMirror(id, from, to, content, searchText) {
+    if (!Array.isArray(content)) throw err("P0001");
+    const editors = [...new Set((docUpdates.get(id) ?? []).filter((u) => u.seq > from && u.seq <= to && u.user_id).map((u) => u.user_id))];
+    writeRow(id, { content, search_text: String(searchText ?? "").slice(0, 20000) }, { doc: true, editors });
+    docs.get(id).mirror_seq = to;
+  }
+  /** notes.doc_announce: the page's channel hears that an update is stored, after the commit. */
+  function announce(id, seq, data) {
+    const topic = `realtime:page:${id}`;
+    const payload = { seq, data: Buffer.from(data, "base64").length <= 60000 ? data : null };
+    setTimeout(() => {
+      const out = JSON.stringify([null, null, topic, "broadcast", { type: "broadcast", event: "stored", payload }]);
+      for (const s of sockets) if (s.channels.has(topic)) s.ws.send(out);
+    }, 0);
+  }
+  state.docs = docs;
+  state.docUpdates = docUpdates;
+  state.docAccess = (pageId, uid) => as(uid, () => docAccess(pageId));
+  const docRpcs = {
+    doc_pull: ({ p_page_id, p_after = 0 }) => docPull(p_page_id, p_after),
+    doc_pull_many: ({ p_pages = [], p_after = [] }) =>
+      p_pages.slice(0, 100).map((id, i) => [id, p_after[i]]).filter(([id]) => docAccess(id)).map(([id, after]) => ({ page_id: id, ...docPull(id, after) })),
+    doc_changes: ({ p_since = null }) => [...docs.values()]
+      .filter((d) => d.owner_id === cur && (!p_since || new Date(d.updated_at).getTime() > new Date(p_since).getTime()))
+      .sort((a, b) => a.updated_at.localeCompare(b.updated_at) || a.page_id.localeCompare(b.page_id))
+      .map((d) => ({ page_id: d.page_id, last_seq: d.last_seq, updated_at: d.updated_at })),
+    doc_seed: ({ p_page_id, p_data, p_seed_hash, p_base = null }) => {
+      mayEditDoc(p_page_id);
+      if (tooBig(p_data) || !(String(p_seed_hash ?? "").length >= 8 && String(p_seed_hash).length <= 128)) throw err("P0001");
+      const page = db.get(p_page_id);
+      if (!page) return { missing: true };
+      const d = docs.get(p_page_id);
+      if (d) return { created: false, seq: d.last_seq, seed_hash: d.seed_hash };
+      if (p_base != null && !same(page.content, p_base)) return { created: false, stale: true, content: page.content };
+      const now = pgNow();
+      docs.set(p_page_id, { page_id: p_page_id, owner_id: page.owner_id, seed_hash: p_seed_hash, last_seq: 1, mirror_seq: p_base == null ? 0 : 1, created_at: now, updated_at: now });
+      docUpdates.set(p_page_id, [{ seq: 1, data: p_data, user_id: cur }]);
+      announce(p_page_id, 1, p_data);
+      return { created: true, seq: 1, seed_hash: p_seed_hash };
+    },
+    doc_push: ({ p_page_id, p_data, p_after, p_content = null, p_search_text = null }) => {
+      mayEditDoc(p_page_id);
+      if (tooBig(p_data)) throw err("P0001");
+      const d = docs.get(p_page_id);
+      if (!d) return { missing: true };
+      const prev = d.last_seq;
+      const seq = prev + 1;
+      docUpdates.get(p_page_id).push({ seq, data: p_data, user_id: cur });
+      Object.assign(d, { last_seq: seq, updated_at: pgNow() });
+      announce(p_page_id, seq, p_data);
+      let mirrored = false;
+      if (p_content != null && p_after === prev) {
+        writeMirror(p_page_id, d.mirror_seq, seq, p_content, p_search_text);
+        mirrored = true;
+      }
+      state.pushes.push({ page_id: p_page_id, seq, uid: cur, mirrored });
+      return { seq, prev, mirrored };
+    },
+    doc_mirror: ({ p_page_id, p_seq, p_content, p_search_text }) => {
+      mayEditDoc(p_page_id);
+      const d = docs.get(p_page_id);
+      if (!d) return { ok: false, missing: true };
+      if (p_seq !== d.last_seq || p_seq <= d.mirror_seq) return { ok: false, last_seq: d.last_seq, mirror_seq: d.mirror_seq };
+      writeMirror(p_page_id, d.mirror_seq, p_seq, p_content, p_search_text);
+      return { ok: true };
+    },
+    doc_compact: ({ p_page_id, p_upto, p_count, p_data }) => {
+      mayEditDoc(p_page_id);
+      if (tooBig(p_data)) throw err("P0001");
+      const d = docs.get(p_page_id);
+      const ups = docUpdates.get(p_page_id) ?? [];
+      if (!d || p_upto > d.mirror_seq || p_count < 2 || ups.filter((u) => u.seq <= p_upto).length !== p_count) return false;
+      docUpdates.set(p_page_id, [{ seq: p_upto, data: p_data, user_id: null }, ...ups.filter((u) => u.seq > p_upto)]);
+      state.compactions.push({ page_id: p_page_id, upto: p_upto });
+      return true;
+    },
+    doc_restore: ({ p_id }) => {
+      const v = versions.find((x) => x.id === p_id);
+      if (!v || !cur || !(owns(v.page_id) || memberCanEdit(v.page_id))) throw err("42501", 403);
+      versions.filter((x) => x.page_id === v.page_id).forEach((x) => (x.sealed = true));
+      writeRow(v.page_id, { title: v.title, icon: v.icon });
+      return { title: v.title, icon: v.icon, content: v.content };
+    },
+    page_history_v3: ({ p_page_id }) => { if (!owns(p_page_id) && !memberCanEdit(p_page_id)) return [];
+      return versions.filter((v) => v.page_id === p_page_id).reverse().map((v) => ({
+        id: v.id, title: v.title, saved_at: v.saved_at, editor: nameOf(v.edited_by),
+        editors: [...new Set((v.editors ?? []).filter((e) => e !== cur).map(nameOf).filter(Boolean))].sort(),
+        mine: v.edited_by === cur || (v.editors ?? []).includes(cur), via: v.via ?? null,
+      })); },
+  };
+
   const rpcs = {
     page_presence: ({ p_page_id, p_here = true }) => {
       const page = db.get(p_page_id);
@@ -318,6 +456,7 @@ export function createBackend() {
       const row = state.remoteWrite(p_page_id, { content: p_content, search_text: p_search_text });
       takeLock(p_page_id, p_editor);
       return { ok: true, updated_at: row.updated_at }; },
+    ...docRpcs,
   };
 
   const pgErr = (status, code, message) => ({ status, contentType: "application/json", body: JSON.stringify({ code, message, details: null, hint: null }) });
@@ -344,6 +483,7 @@ export function createBackend() {
       if (r.owner_id !== cur) return { err: pgErr(403, "42501", 'new row violates row-level security policy for table "pages"') };
       if (r.parent_id && !owns(r.parent_id)) return { err: pgErr(403, "42501", 'new row violates row-level security policy for table "pages"') };
       if (r.parent_id === r.id) return { err: pgErr(400, "23514", "check constraint") };
+      if (guarded(r.id, r)) return { err: pgErr(400, "MDOC1", MDOC1_MESSAGE) };
     }
     const out = [];
     for (const r of rows) {
@@ -368,6 +508,8 @@ export function createBackend() {
       if (!db.has(id)) continue;
       gone.push(db.get(id));
       db.delete(id);
+      docs.delete(id);
+      docUpdates.delete(id);
       for (const r of db.values()) if (r.parent_id === id) stack.push(r.id);
     }
     gone.forEach((r) => broadcast("DELETE", null, { id: r.id }));
@@ -384,36 +526,95 @@ export function createBackend() {
       }
     }
   }
-  /** Simulate another device writing directly (bypasses this client). */
+  /** Simulate another device writing the row directly (bypasses this client). */
   state.remoteWrite = (id, patch) => {
-    const old = db.get(id);
-    const now = pgNow();
-    const row = { ...old, ...patch, updated_at: now };
-    db.set(id, row);
-    recordVersion(row, old);
-    broadcast("UPDATE", row, old);
-    return row;
+    if (guarded(id, patch)) throw err("MDOC1");
+    return writeRow(id, patch);
   };
   state.remoteDelete = (id) => deleteCascade([id]);
 
-  async function routeWs(ws) {
-    const s = { ws, channels: new Map() };
+  // Pages' channels ("page:<id>", private): Realtime Authorization with the policies on
+  // realtime.messages. Anyone who can open the page joins; only people who can edit it send.
+  const topicPage = (topic) => topic.match(/^(?:realtime:)?page:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/)?.[1] ?? null;
+  const tokenUid = (t) => { try { const c = JSON.parse(Buffer.from(String(t).split(".")[1], "base64url").toString()); return c.role === "authenticated" ? c.sub : null; } catch { return null; } };
+  /** A user's broadcast: to everyone else on the channel (and back to the sender with self). */
+  function relay(topic, event, payload, uid, from) {
+    const pageId = topicPage(topic);
+    if (pageId && (!uid || as(uid, () => docAccess(pageId)) !== "edit")) { state.refusedBroadcasts.push({ topic, event, uid }); return false; }
+    const out = JSON.stringify([null, null, topic, "broadcast", { type: "broadcast", event, payload }]);
+    for (const s of sockets) {
+      const ch = s.channels.get(topic);
+      if (ch && (s !== from || ch.self)) s.ws.send(out);
+    }
+    state.broadcasts.push({ topic, event, uid, payload });
+    return true;
+  }
+  // realtime-js sends a user's broadcast as binary (Serializer: kind 3, user broadcast push).
+  function decodeFrame(raw) {
+    if (typeof raw === "string") {
+      try { const [joinRef, ref, topic, event, payload] = JSON.parse(raw); return { joinRef, ref, topic, event, payload }; } catch { return null; }
+    }
+    const b = Buffer.from(raw);
+    if (b[0] !== 3) return null;
+    const [joinRefLen, refLen, topicLen, eventLen, metaLen, encoding] = b.subarray(1, 7);
+    let at = 7;
+    const take = (n) => { const out = b.subarray(at, at + n); at += n; return out; };
+    const joinRef = take(joinRefLen).toString() || null, ref = take(refLen).toString() || null;
+    const topic = take(topicLen).toString(), event = take(eventLen).toString();
+    take(metaLen);
+    const rest = b.subarray(at);
+    return { joinRef, ref, topic, event: "broadcast", payload: { type: "broadcast", event, payload: encoding === 1 ? JSON.parse(rest.toString()) : rest } };
+  }
+  const offline = new Set(); // browser contexts cut off (state.setOffline)
+
+  async function routeWs(ws, context) {
+    if (offline.has(context)) return void ws.close().catch(() => {});
+    const s = { ws, channels: new Map(), context };
     sockets.add(s);
     let nextId = 1;
     ws.onMessage((raw) => {
-      let m; try { m = JSON.parse(raw); } catch { return; }
-      const [joinRef, ref, topic, event, payload] = m;
-      const reply = (response) => ws.send(JSON.stringify([joinRef, ref, topic, "phx_reply", { status: "ok", response }]));
+      if (!sockets.has(s)) return;
+      const m = decodeFrame(raw);
+      if (!m) return;
+      const { joinRef, ref, topic, event, payload } = m;
+      const reply = (response, status = "ok") => ws.send(JSON.stringify([joinRef, ref, topic, "phx_reply", { status, response }]));
       if (event === "phx_join") {
-        const pc = (payload?.config?.postgres_changes ?? []).map((b) => ({ ...b, id: nextId++ }));
-        s.channels.set(topic, { topic, bindings: pc });
+        const config = payload?.config ?? {};
+        const uid = tokenUid(payload?.access_token);
+        if (config.private) {
+          const pageId = topicPage(topic);
+          if (!pageId || as(uid, () => docAccess(pageId)) == null) {
+            state.refusedJoins.push({ topic, uid });
+            return reply({ reason: `Unauthorized: You do not have permissions to read from this Channel topic: ${topic.replace(/^realtime:/, "")}` }, "error");
+          }
+        }
+        const pc = (config.postgres_changes ?? []).map((b) => ({ ...b, id: nextId++ }));
+        s.channels.set(topic, { topic, bindings: pc, uid, self: Boolean(config.broadcast?.self) });
         reply({ postgres_changes: pc });
         ws.send(JSON.stringify([joinRef, null, topic, "system", { channel: topic.replace(/^realtime:/, ""), extension: "postgres_changes", message: "Subscribed to PostgreSQL", status: "ok" }]));
       } else if (event === "phx_leave") { s.channels.delete(topic); reply({}); }
-      else reply({});
+      else if (event === "access_token") {
+        const ch = s.channels.get(topic);
+        if (ch) ch.uid = tokenUid(payload?.access_token);
+        reply({});
+      } else if (event === "broadcast") {
+        const ch = s.channels.get(topic);
+        if (ch) relay(topic, payload?.event, payload?.payload, ch.uid, s);
+      } else reply({});
     });
     ws.onClose(() => sockets.delete(s));
   }
+  /**
+   * Cut a browser context off the network, or connect it again. Playwright's offline mode
+   * doesn't reach the WebSockets this mock answers, so they're closed here, and refused while
+   * offline; the app's client reconnects by itself once back.
+   */
+  state.setOffline = async (context, on) => {
+    if (on) offline.add(context);
+    else offline.delete(context);
+    await context.setOffline(on);
+    if (on) for (const s of [...sockets]) if (s.context === context) { sockets.delete(s); await s.ws.close().catch(() => {}); }
+  };
 
   async function routeHttp(route) {
     const req = route.request();
@@ -539,8 +740,22 @@ export function createBackend() {
     if (p.startsWith("/rest/v1/rpc/")) {
       const fn = rpcs[p.slice("/rest/v1/rpc/".length)];
       if (!fn) return send(pgErr(404, "PGRST202", "no such function"));
-      try { return send(json(200, fn(body() ?? {}))); }
-      catch (e) { return send(e?.code ? pgErr(e.status ?? 400, e.code, e.code === "23505" ? "duplicate key value violates unique constraint" : "not allowed") : pgErr(403, "42501", "not allowed")); }
+      const args = body() ?? {};
+      const entry = { t: Date.now(), fn: p.slice("/rest/v1/rpc/".length), uid: cur, after: args.p_after ?? args.p_seq, content: args.p_content !== undefined && args.p_content !== null, text: Array.isArray(args.p_content) ? args.p_content.map((b) => (b.content ?? []).map((c) => c.text ?? "").join("")).join("|") : undefined };
+      state.rpcLog.push(entry);
+      try {
+        let out = fn(args);
+        entry.out = out && typeof out === "object" && !Array.isArray(out) ? Object.fromEntries(Object.entries(out).filter(([k]) => k !== "updates" && k !== "content")) : out;
+        if (Array.isArray(out) && (url.searchParams.has("offset") || url.searchParams.has("limit"))) {
+          const offset = +(url.searchParams.get("offset") ?? 0);
+          out = out.slice(offset, offset + +(url.searchParams.get("limit") ?? out.length));
+        }
+        return send(json(200, out ?? null));
+      } catch (e) {
+        entry.error = e?.code ?? String(e?.stack ?? e).slice(0, 300);
+        const message = e?.code === "23505" ? "duplicate key value violates unique constraint" : e?.code === "MDOC1" ? MDOC1_MESSAGE : "not allowed";
+        return send(e?.code ? pgErr(e.status ?? 400, e.code, message) : pgErr(403, "42501", "not allowed"));
+      }
     }
     if (p === "/rest/v1/page_members") {
       const f = parseFilters(url);
@@ -570,6 +785,10 @@ export function createBackend() {
       if (method === "PATCH") { const b = body(); for (const r of shares.values()) if (match(r, f)) Object.assign(r, b); return send({ status: 204, body: "" }); }
       if (method === "DELETE") { for (const r of [...shares.values()]) if (match(r, f)) shares.delete(r.page_id); return send({ status: 204, body: "" }); }
     }
+    if (p === "/realtime/v1/api/broadcast" && method === "POST") {
+      for (const m of body()?.messages ?? []) relay(`realtime:${m.topic}`, m.event, m.payload, cur, null);
+      return send({ status: 202, body: "" });
+    }
     if (p === "/functions/v1/send-invite") {
       if (method === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
       const b = body();
@@ -593,6 +812,7 @@ export function createBackend() {
       for (let i = versions.length - 1; i >= 0; i--) if (versions[i].owner_id === cur) versions.splice(i, 1);
       for (const v of versions) if (v.edited_by === cur) v.edited_by = null;
       for (const [id, l] of [...locks]) if (l.uid === cur) locks.delete(id);
+      for (const ups of docUpdates.values()) for (const u of ups) if (u.user_id === cur) u.user_id = null;
       state.deletedUsers.add(cur);
       return send(json(200, { deleted: true }));
     }
@@ -627,6 +847,12 @@ export function createBackend() {
   }
 
   state.objects = new Map();
+  state.rpcLog = []; // every RPC call: { t, fn, uid, after, content, out | error }
+  state.pushes = []; // doc_push calls: { page_id, seq, uid, mirrored }
+  state.compactions = [];
+  state.broadcasts = []; // relayed on pages' channels: { topic, event, uid, payload }
+  state.refusedBroadcasts = [];
+  state.refusedJoins = [];
   state.uploads = [];
   state.storageLimit = 100 * 1024 * 1024;
   state.extraUsage = 0; // pretend this many more bytes are stored
@@ -656,7 +882,7 @@ export function createBackend() {
     await context.route(`${SUPA}/**`, routeHttp);
     // Profile photos come from Google's image host: answered here, so no test depends on the network.
     await context.route("https://lh3.example.com/**", (route) => route.fulfill({ status: 200, contentType: "image/png", body: PNG }));
-    await context.routeWebSocket(/realtime\/v1\/websocket/, routeWs);
+    await context.routeWebSocket(/realtime\/v1\/websocket/, (ws) => routeWs(ws, context));
     // Every device syncs everything (saved as "all"), unless a suite controls the device's choice
     // itself (state.freshDevices: nothing saved, so the app's own default applies).
     if (!state.freshDevices) {

@@ -20,6 +20,19 @@ await build({
   logLevel: "warning",
 });
 const { handleMcp, protectedResource } = await import(bundle);
+// The app's own document converter, to stand in for people typing in Margin.
+const convertBundle = new URL("../node_modules/.cache/mcp-test/convert.mjs", import.meta.url).pathname;
+await build({
+  entryPoints: [new URL("../src/lib/docs/convert.ts", import.meta.url).pathname],
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  packages: "external",
+  outfile: convertBundle,
+  logLevel: "warning",
+});
+const convert = await import(convertBundle);
+const Y = await import("yjs");
 
 const results = [];
 const step = async (name, fn) => { try { await fn(); results.push(["✓", name]); } catch (e) { results.push(["✗", name, String(e?.stack ?? e).split("\n").slice(0, 3).join(" | ")]); } };
@@ -30,7 +43,11 @@ const now = () => new Date().toISOString();
 const pages = new Map();
 const seals = [];
 let quota = null; // set to force a limit answer
-let editing = null;
+// Pages' documents (notes.page_docs and its updates): page id -> { seed_hash, mirror_seq, updates }.
+const docs = new Map();
+let beforePush = null; // runs once, between the server reading a document and storing an update
+const b64 = (bytes) => Buffer.from(bytes).toString("base64");
+const lastSeq = (d) => d.updates.at(-1)?.seq ?? 0;
 const tick = (() => { let t = Date.parse("2026-10-29T10:00:00Z"); return () => new Date((t += 1000)).toISOString(); })();
 function add(id, title, extra = {}) { const ts = tick(); pages.set(id, { id, parent_id: null, title, icon: null, position: 0, is_archived: false, created_at: ts, updated_at: ts, content: [], ...extra }); }
 const P = (n) => `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -54,9 +71,36 @@ const store = {
       .slice(0, limit).map((p) => ({ id: p.id, title: p.title, icon: p.icon, parent_id: p.parent_id, updated_at: p.updated_at, snippet: "…" + n + "…" }));
   },
   async insertPage(p) { const ts = tick(); pages.set(p.id, { ...p, is_archived: false, created_at: ts, updated_at: ts }); return { updated_at: ts }; },
-  async updatePage(id, patch) { const ts = tick(); Object.assign(pages.get(id), patch, { updated_at: ts }); return { updated_at: ts }; },
+  async updatePage(id, patch) {
+    const p = pages.get(id);
+    if ("content" in patch && docs.has(id) && JSON.stringify(patch.content) !== JSON.stringify(p.content)) {
+      throw Object.assign(new Error("save: This page is edited together now. Reload Margin to keep editing it."), { code: "MDOC1" });
+    }
+    const ts = tick(); Object.assign(p, patch, { updated_at: ts }); return { updated_at: ts };
+  },
   async seal(id) { seals.push(id); },
-  async editingNow() { return editing; },
+  async docPull(id, after) {
+    if (!pages.has(id)) return null;
+    const d = docs.get(id);
+    return { access: "edit", seed_hash: d?.seed_hash ?? null, last_seq: d ? lastSeq(d) : 0, mirror_seq: d?.mirror_seq ?? 0, count: d?.updates.length ?? 0, updates: (d?.updates ?? []).filter((u) => u.seq > after) };
+  },
+  async docPush(id, data, after, content, searchText) {
+    if (beforePush) { const f = beforePush; beforePush = null; await f(); }
+    const d = docs.get(id);
+    if (!d) return { missing: true };
+    const prev = lastSeq(d);
+    d.updates.push({ seq: prev + 1, data });
+    const mirrored = content != null && after === prev;
+    if (mirrored) { Object.assign(pages.get(id), { content, search_text: searchText, updated_at: tick() }); d.mirror_seq = prev + 1; }
+    return { seq: prev + 1, prev, mirrored };
+  },
+  async docMirror(id, seq, content, searchText) {
+    const d = docs.get(id);
+    if (!d || seq !== lastSeq(d) || seq <= d.mirror_seq) return { ok: false };
+    Object.assign(pages.get(id), { content, search_text: searchText, updated_at: tick() });
+    d.mirror_seq = seq;
+    return { ok: true };
+  },
   async fileLink(path) { return `https://test.supabase.co/storage/v1/object/sign/notes-media/${path}?token=t`; },
 };
 const auth = async (req) => (req.headers.get("authorization") === "Bearer good" ? { userId: "u1", store } : null);
@@ -171,15 +215,80 @@ await step("search, recent and list show ids and where pages are; the trash stay
   assert(inside.text.startsWith('Pages inside "Projects"') && inside.text.indexOf("Launch plan") < inside.text.indexOf("Meeting notes"), inside.text);
 });
 
-await step("pages in the trash, unknown pages and someone else editing give clear answers", async () => {
+await step("pages in the trash and unknown pages give clear answers", async () => {
   const t = await call("read_page", { page: P(5) });
   assert(t.error && t.text.includes("is in the trash"), t.text);
   const u = await call("read_page", { page: "bbbbbbbb-0000-4000-8000-000000000000" });
   assert(u.error && u.text.includes("Use search_pages or list_pages"), u.text);
-  editing = "Asha";
-  const e = await call("append_to_page", { page: P(3), content: "x" });
-  editing = null;
-  assert(e.error && e.text === 'Asha is editing "Budget" in Margin right now. Try again in a minute.', e.text);
+});
+
+// A page people edit together in Margin: its document, and someone typing in it.
+const para = (id, text) => ({ id, type: "paragraph", content: [{ type: "text", text, styles: {} }] });
+const textsOf = (blocks) => blocks.map((b) => (b.content ?? []).map((t) => t.text ?? "").join("")).filter(Boolean);
+function giveDocument(id) {
+  const seed = convert.makeSeed(pages.get(id).content);
+  docs.set(id, { seed_hash: seed.hash, mirror_seq: 1, updates: [{ seq: 1, data: b64(seed.update) }] });
+}
+/** Someone in Margin changes the page's document (stored, its readable copy not written yet). */
+function typeInMargin(id, edit) {
+  const d = docs.get(id);
+  const doc = new Y.Doc();
+  for (const u of d.updates) Y.applyUpdate(doc, Buffer.from(u.data, "base64"));
+  const before = Y.encodeStateVector(doc);
+  convert.applyBlocks(doc, edit(convert.docToBlocks(doc)), null);
+  d.updates.push({ seq: lastSeq(d) + 1, data: b64(Y.encodeStateAsUpdate(doc, before)) });
+}
+const docText = (id) => {
+  const doc = new Y.Doc();
+  for (const u of docs.get(id).updates) Y.applyUpdate(doc, Buffer.from(u.data, "base64"));
+  return textsOf(convert.docToBlocks(doc));
+};
+
+await step("a page with a document: read_page shows edits its readable copy hasn't caught up with", async () => {
+  add(P(6), "Together", { content: [para("t1", "First line"), para("t2", "Second line")] });
+  giveDocument(P(6));
+  typeInMargin(P(6), (bs) => bs.map((b, i) => (i === 1 ? { ...b, content: [{ type: "text", text: "Second line, by Asha", styles: {} }] } : b)));
+  const r = await call("read_page", { page: P(6) });
+  assert(!r.error && r.text.includes("Second line, by Asha"), r.text);
+});
+
+await step("update_page on it goes through the document: changed lines only, and it's mirrored", async () => {
+  const md = (await call("read_page", { page: P(6) })).text.split("Content (Markdown):\n\n")[1];
+  const r = await call("update_page", { page: P(6), content: md.replace("First line", "First line, by the agent") });
+  assert(!r.error, r.text);
+  const d = docs.get(P(6));
+  assert(d.updates.length === 3 && d.mirror_seq === 3, `updates ${d.updates.length}, mirror ${d.mirror_seq}`);
+  assert(docText(P(6)).join("|") === "First line, by the agent|Second line, by Asha", docText(P(6)).join("|"));
+  assert(textsOf(pages.get(P(6)).content).join("|") === "First line, by the agent|Second line, by Asha", "mirror: " + textsOf(pages.get(P(6)).content).join("|"));
+  assert(pages.get(P(6)).content[1].id === "t2", "kept the block's id: " + pages.get(P(6)).content[1].id);
+});
+
+await step("someone typing while the agent writes keeps what they typed", async () => {
+  beforePush = () => typeInMargin(P(6), (bs) => bs.map((b, i) => (i === 1 ? { ...b, content: [{ type: "text", text: "Second line, by Asha, still typing", styles: {} }] } : b)));
+  const r = await call("append_to_page", { page: P(6), content: "Third line" });
+  assert(!r.error, r.text);
+  const want = "First line, by the agent|Second line, by Asha, still typing|Third line";
+  assert(docText(P(6)).join("|") === want, docText(P(6)).join("|"));
+  assert(textsOf(pages.get(P(6)).content).join("|") === want, "mirror: " + textsOf(pages.get(P(6)).content).join("|"));
+  assert(docs.get(P(6)).mirror_seq === lastSeq(docs.get(P(6))), "mirror caught up");
+});
+
+await step("a page that gets a document while the agent writes is written through it", async () => {
+  add(P(7), "Racing", { content: [para("r1", "Before")] });
+  const pull = store.docPull;
+  store.docPull = async (id, after) => {
+    const r = await pull(id, after);
+    if (id === P(7) && !docs.has(id)) giveDocument(id); // Margin gave it one just after this read
+    return r;
+  };
+  try {
+    const r = await call("append_to_page", { page: P(7), content: "After" });
+    assert(!r.error, r.text);
+  } finally {
+    store.docPull = pull;
+  }
+  assert(docText(P(7)).join("|") === "Before|After", docText(P(7)).join("|"));
+  assert(textsOf(pages.get(P(7)).content).join("|") === "Before|After", "mirror");
 });
 
 await step("limits: a refused call says which limit and when to retry", async () => {

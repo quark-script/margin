@@ -1,9 +1,9 @@
 import { CloudOff, RefreshCw, Check, AlertCircle, HardDrive, PauseCircle } from "lucide-react";
-import { usePages } from "../store/pages";
+import { pendingCount, usePages } from "../store/pages";
 
 export function SyncStatus({ compact = false }: { compact?: boolean }) {
   const status = usePages((s) => s.status);
-  const pending = usePages((s) => Object.keys(s.dirty).length + Object.keys(s.deletions).length);
+  const pending = usePages(pendingCount); // rows, deletions and documents not sent yet
   const lastError = usePages((s) => s.lastError);
   const sync = usePages((s) => s.sync);
   const syncOn = usePages((s) => s.syncOn);

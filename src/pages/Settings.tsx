@@ -4,7 +4,7 @@ import { Download, Monitor, Moon, Sun, Upload } from "lucide-react";
 import { TopBar } from "../components/TopBar";
 import { DeleteAccountDialog } from "../components/DeleteAccountDialog";
 import { useAuth } from "../store/auth";
-import { useIsLocal, usePages } from "../store/pages";
+import { pendingCount, useIsLocal, usePages } from "../store/pages";
 import { useUi } from "../store/ui";
 import { useTheme, type ThemePref } from "../lib/theme";
 import { supabase } from "../lib/supabase";
@@ -70,7 +70,7 @@ function ThisDevice() {
 
 function Sync() {
   const syncOn = usePages((s) => s.syncOn);
-  const waiting = usePages((s) => Object.keys(s.dirty).length + Object.keys(s.deletions).length);
+  const waiting = usePages(pendingCount);
   const setSyncOn = usePages((s) => s.setSyncOn);
   return (
     <Section title="Sync">

@@ -157,16 +157,22 @@ await step("invitee: 'Shared with me' opens the same /p/ link, read-only, sub-pa
 });
 
 await step("a viewer can't save by calling the server", async () => {
-  const status = await guest.evaluate(async ({ id }) => {
+  const statuses = await guest.evaluate(async ({ id }) => {
     const k = Object.keys(localStorage).find((x) => x.endsWith("-auth-token"));
     const jwt = JSON.parse(localStorage.getItem(k)).access_token;
-    const r = await fetch("https://test.supabase.co/rest/v1/rpc/shared_page_save", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${jwt}` }, body: JSON.stringify({ p_page_id: id, p_editor: "ed-viewer-xxxxxxxxxxxx", p_content: [], p_search_text: "" }) });
-    return r.status;
+    const call = (fn, body) => fetch(`https://test.supabase.co/rest/v1/rpc/${fn}`, { method: "POST", headers: { "content-type": "application/json", "content-profile": "notes", authorization: `Bearer ${jwt}` }, body: JSON.stringify(body) }).then((r) => r.status);
+    return {
+      // The page's document...
+      doc_seed: await call("doc_seed", { p_page_id: id, p_data: "AAA=", p_seed_hash: "0123456789abcdef" }),
+      doc_push: await call("doc_push", { p_page_id: id, p_data: "AAA=", p_after: 0 }),
+      // ...and the whole-page save that older versions of the app still use.
+      shared_page_save: await call("shared_page_save", { p_page_id: id, p_editor: "ed-viewer-xxxxxxxxxxxx", p_content: [], p_search_text: "" }),
+    };
   }, { id: H });
-  assert(status >= 400, "viewer save should fail, got " + status);
+  assert(Object.values(statuses).every((s) => s >= 400), "viewer saves should fail, got " + JSON.stringify(statuses));
 });
 
-await step("owner gives edit access: the invitee edits, the owner sees it live and waits", async () => {
+await step("owner gives edit access: the invitee edits, the owner sees it live and can keep editing", async () => {
   await guest.goto(`${BASE}/p/${H}`, { waitUntil: "networkidle" });
   await guest.getByText("View only", { exact: true }).waitFor();
   await setMemberAccess(GUEST_EMAIL, "Can edit");
@@ -178,8 +184,9 @@ await step("owner gives edit access: the invitee edits, the owner sees it live a
   await guest.keyboard.type(" invited edit");
   await until(() => JSON.stringify(be.db.get(H).content).includes("invited edit"), "saved on server");
   await editorOf(owner).getByText("invited edit").waitFor({ timeout: 8000 });
-  await owner.getByText("rahul is editing this page").waitFor({ timeout: 8000 });
-  assert((await editorOf(owner).getAttribute("contenteditable")) === "false", "owner should wait");
+  // Both edit at once now: nobody waits for the page.
+  assert((await editorOf(owner).getAttribute("contenteditable")) === "true", "the owner can keep editing");
+  assert((await owner.getByText(/is editing this page/).count()) === 0, "no one waits for the page");
   const last = be.versions.filter((v) => v.page_id === H).at(-1);
   assert(last?.edited_by && last.edited_by !== UID, "version should be under rahul");
 });
@@ -223,10 +230,7 @@ await step("anyone with the link (view): signed out, the same link shows the pag
 });
 
 await step("link can edit: 'Sign in to edit', sign in, back on the page and editing (no invite needed)", async () => {
-  // The invitee leaves the page, freeing it. In the app: a reload's unlock (sent while the page
-  // unloads) doesn't reliably get through this test browser's request interception.
-  await sidebar(guest).getByText("Today", { exact: true }).click();
-  await until(() => [...be.locks.values()].every((l) => l.expires < Date.now()) || be.locks.size === 0, "page free", 5000);
+  await sidebar(guest).getByText("Today", { exact: true }).click(); // the invitee moves on
   await openPanel();
   await owner.getByLabel(`Access for ${GUEST_EMAIL}`).click();
   await owner.getByRole("menuitem", { name: "Remove" }).click();

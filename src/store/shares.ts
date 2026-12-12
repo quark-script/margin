@@ -151,18 +151,3 @@ export function invitesCovering(pages: Record<string, Page>, members: Record<str
   }
   return null;
 }
-
-/** Can anyone besides the owner edit this page (a link or an invite with edit access)? */
-export function editableByOthers(
-  pages: Record<string, Page>,
-  shares: Record<string, Share>,
-  members: Record<string, Member[]>,
-  id: string,
-) {
-  let cur: Page | undefined = pages[id];
-  for (let guard = 0; cur && guard < 100; guard++) {
-    if (shares[cur.id]?.can_edit || members[cur.id]?.some((m) => m.can_edit)) return true;
-    cur = cur.parent_id ? pages[cur.parent_id] : undefined;
-  }
-  return false;
-}

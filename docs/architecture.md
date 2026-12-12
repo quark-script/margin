@@ -5,11 +5,16 @@ Supabase. A few Vercel functions add the MCP server for AI apps.
 
 ## Offline first
 
-- Pages live in IndexedDB ([`src/store/pages.ts`](../src/store/pages.ts)). Every edit lands there
-  first and marks the page as pending; a debounced sync pushes pending pages to `notes.pages`.
-- Changes from other devices come in on start, when the app is shown again, when it's back
+- Pages live in IndexedDB ([`src/store/pages.ts`](../src/store/pages.ts)). A change to a page's
+  title, icon, place, favorite or trash lands there first and marks the page as pending; a
+  debounced sync pushes pending pages to `notes.pages`.
+- Those changes from other devices come in on start, when the app is shown again, when it's back
   online, and live through Supabase Realtime. They're applied only to pages without pending
-  edits, so what you just typed is never overwritten. Otherwise the last write wins, per page.
+  changes, so what you just did is never overwritten. Otherwise the last write wins, per page.
+- A page's body is a Yjs document, kept on the device too
+  ([`src/lib/docs/`](../src/lib/docs/)). Edits from several devices and people merge: live over the
+  page's Realtime channel, and on reconnect after being offline. `notes.pages.content` keeps a
+  readable copy for search, sharing, version history and the MCP server.
 - Images stay on the device until their page syncs, then go to the private `notes-media` bucket,
   referenced in the page as `notes-media:<path>`.
 - Without an account, nothing leaves the browser. Signing in moves those pages into the account.
@@ -31,17 +36,18 @@ The whole database is in [`supabase/schema.sql`](../supabase/schema.sql).
   Roles: Full access (edit, and manage sharing), Can edit, Can view.
 - "Anyone with the link" (`notes.shares`) opens a page and the pages inside it to everyone with
   its address, to view or to edit. Editing always needs an account.
-- People take turns on pages others can edit: whoever is typing holds a 30-second lock
-  (`lock_page`) that only they can renew or release, and everyone else sees their name.
+- Everyone who can edit a page types in it at once and sees the others' cursors, through the
+  page's document and its private Realtime channel (`page:<id>`); visitors through a link watch it
+  change.
 - Invitees see images through storage policies; link visitors through the `share-file` edge
   function.
 
 ## Version history
 
 A trigger on `notes.pages` (`record_version`) writes every change into the page's open version,
-one per editing session. Sessions that end up looking like the version before are dropped, and
-past 30 days only the last version of each day is kept. The app shows what changed between
-versions ([`src/lib/versionDiff.ts`](../src/lib/versionDiff.ts)).
+one per editing session, crediting everyone who edited during it. Sessions that end up looking
+like the version before are dropped, and past 30 days only the last version of each day is kept.
+The app shows what changed between versions ([`src/lib/versionDiff.ts`](../src/lib/versionDiff.ts)).
 
 ## Search engines and link previews
 
@@ -69,5 +75,6 @@ Supabase user token, so each request runs as that person, under row level securi
   BlockNote's server utilities ([`api/_lib/markdown.ts`](../api/_lib/markdown.ts)).
 - Limits per account (`agent_take`): 30 changes a minute and 500 a day, 120 reads a minute and
   3,000 a day.
-- Changes show in version history, marked with the app's name. Agents can't delete pages or
+- Changes go through the page's document, so people typing in it at the same moment keep their
+  edits, and show in version history, marked with the app's name. Agents can't delete pages or
   change sharing.

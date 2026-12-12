@@ -1,9 +1,10 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { FileText, Plus, RotateCcw, Smile, Star, Trash2 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { BlockNoteEditor } from "@blocknote/core";
 import { ancestorsOf, childrenOf, isTrashed, useIsLocal, usePages } from "../store/pages";
+import { useAuth } from "../store/auth";
 import { useUi } from "../store/ui";
 import { useTheme } from "../lib/theme";
 import { displayTitle } from "../lib/text";
@@ -14,12 +15,12 @@ import { PageMenu } from "../components/PageTree";
 import { TopBar } from "../components/TopBar";
 import { EditorBoundary } from "../components/EditorBoundary";
 import { ShareMenu } from "../components/ShareMenu";
-import { editableByOthers, invitesCovering, useShares } from "../store/shares";
-import { pageLockInfo } from "../lib/share";
+import { invitesCovering, useShares } from "../store/shares";
 import { supabase } from "../lib/supabase";
 import { SharedPage } from "./SharedView";
-import { useEditLock } from "../lib/useEditLock";
 import { usePresence } from "../lib/usePresence";
+import { collabUser, useLiveDoc, useLivePeople, withLivePeople } from "../lib/useLiveDoc";
+import type { Block } from "../lib/types";
 import { Facepile } from "../components/Facepile";
 
 const Editor = lazy(() => import("../components/Editor").then((m) => ({ default: m.Editor })));
@@ -30,7 +31,6 @@ export function PageView() {
   const loaded = usePages((s) => s.loaded);
   const status = usePages((s) => s.status);
   const syncOn = usePages((s) => s.syncOn);
-  const rev = usePages((s) => s.revs[pageId] ?? 0);
   const trashed = usePages((s) => isTrashed(s.pages, pageId));
   const local = useIsLocal();
   const ancestors = usePages(useShallow((s) => ancestorsOf(s.pages, pageId)));
@@ -61,35 +61,28 @@ export function PageView() {
     }
   }, [page?.title, page?.icon, page?.id, page]);
 
-  // Pages others can edit (a link or an invite) take turns: whoever is typing holds the page.
-  const pages = usePages((s) => s.pages);
-  const shares = useShares((s) => s.shares);
-  const members = useShares((s) => s.members);
-  const lockEnabled = editableByOthers(pages, shares, members, pageId) && !trashed;
-  const [holder, setHolder] = useState<{ editor: string; name: string | null } | null>(null);
-  useEffect(() => {
-    setHolder(null);
-    if (!lockEnabled) return;
-    let alive = true;
-    const poll = () => pageLockInfo(pageId).then((h) => alive && setHolder(h)).catch(() => {});
-    void poll();
-    const t = setInterval(poll, 4000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [pageId, lockEnabled]);
-  const lock = useEditLock(pageId, null, lockEnabled, holder?.editor ?? null);
+  // Signed in, the body is the page's document: edited together with your other devices, and
+  // with whoever the page is shared with. Without an account, it's the page's content.
+  const session = useAuth((s) => s.session);
+  const live = useLiveDoc(!local && page ? pageId : null, { kind: "own", content: page?.content ?? [], canEdit: true });
+  const user = useMemo(() => collabUser(session), [session]);
+  const collab = useMemo(
+    () => (live.view ? { fragment: live.view.fragment, awareness: live.view.awareness, user } : undefined),
+    [live.view, user],
+  );
+  const livePeople = useLivePeople(live.view?.awareness ?? null, session?.user.id ?? null);
+
   // Shared by invite: who else is here, and who opened it before.
+  const pages = usePages((s) => s.pages);
+  const members = useShares((s) => s.members);
   const presence = usePresence(pageId, !local && !trashed && Boolean(page) && Boolean(invitesCovering(pages, members, pageId)));
+  const people = useMemo(() => withLivePeople(presence.people, livePeople), [presence.people, livePeople]);
 
-
-
-  const setContent = useCallback((blocks: Parameters<ReturnType<typeof usePages.getState>["setContent"]>[1]) => {
-    lock.activity();
-    usePages.getState().setContent(pageId, blocks);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageId, lock.activity]);
+  const onChange = useCallback(
+    (blocks: Block[]) =>
+      local ? usePages.getState().setContent(pageId, blocks) : usePages.getState().setLocalContent(pageId, blocks),
+    [pageId, local],
+  );
 
   if (!loaded) return <PageSkeleton />;
 
@@ -107,7 +100,7 @@ export function PageView() {
         crumbs={[...ancestors, page].map((p) => ({ id: p.id, icon: p.icon, title: displayTitle(p.title) }))}
         right={
           <>
-            <Facepile people={presence.people} ownerView={presence.ownerView} />
+            <Facepile people={people} ownerView={presence.ownerView} />
             {!trashed && !local && <ShareMenu pageId={page.id} />}
             {!trashed && (
               <IconButton
@@ -127,7 +120,6 @@ export function PageView() {
       />
 
       {trashed && <TrashedBanner pageId={page.id} archivedSelf={page.is_archived} />}
-      {lock.heldByOther && <EditingElsewhereBanner name={holder?.name ?? null} />}
 
       <div className="min-h-0 flex-1 overflow-y-auto" id="page-scroll">
         <article className="mx-auto w-full max-w-[760px] px-5 pb-[40vh] pt-10 sm:px-14 sm:pt-16">
@@ -142,27 +134,35 @@ export function PageView() {
             }}
           />
           <div className="mt-2 sm:-mx-[54px]">
-            <EditorBoundary key={`${page.id}:${rev}`} fallbackText={page.search_text}>
-            <Suspense fallback={<div className="h-7 sm:px-[54px]" />}>
-            <Editor
-              key={`${page.id}:${rev}`}
-              pageId={page.id}
-              rev={rev}
-              initialContent={page.content}
-              isDark={isDark}
-              editable={!trashed && !lock.heldByOther}
-              onChange={setContent}
-              onFocusChange={(focused) => (focused ? void lock.acquire() : lock.blurred())}
-              onReady={(ed) => {
-                editorRef.current = ed;
-                if (focusBodyWhenReady.current) {
-                  focusBodyWhenReady.current = false;
-                  focusBody(ed);
-                }
-              }}
-            />
-            </Suspense>
-            </EditorBoundary>
+            {live.failed && (
+              <p className="mb-2 text-[13px] text-danger sm:px-[54px]">
+                This page couldn't open for editing. Reload Margin to try again.
+              </p>
+            )}
+            {!local && !live.view && !live.failed ? (
+              <div className="h-7 sm:px-[54px]" />
+            ) : (
+              <EditorBoundary key={`${page.id}:${live.view?.version ?? 0}`} fallbackText={page.search_text}>
+                <Suspense fallback={<div className="h-7 sm:px-[54px]" />}>
+                  <Editor
+                    key={`${page.id}:${live.view?.version ?? 0}`}
+                    pageId={page.id}
+                    initialContent={page.content}
+                    collab={collab}
+                    isDark={isDark}
+                    editable={!trashed && (local || Boolean(live.view?.canEdit))}
+                    onChange={onChange}
+                    onReady={(ed) => {
+                      editorRef.current = ed;
+                      if (focusBodyWhenReady.current) {
+                        focusBodyWhenReady.current = false;
+                        focusBody(ed);
+                      }
+                    }}
+                  />
+                </Suspense>
+              </EditorBoundary>
+            )}
           </div>
           {!trashed && <SubPages pageId={page.id} />}
           <Backlinks pageId={page.id} />
@@ -196,7 +196,7 @@ function PageHeader({ pageId, readOnly, onEnter }: { pageId: string; readOnly: b
 
   // New, empty pages open with the cursor in the title.
   useEffect(() => {
-    if (page && !page.title && !page.content.length && !readOnly) ta.current?.focus();
+    if (page && !page.title && isBlank(page.content) && !readOnly) ta.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -263,6 +263,11 @@ function PageHeader({ pageId, readOnly, onEnter }: { pageId: string; readOnly: b
   );
 }
 
+/** Nothing written yet: no blocks, or one empty paragraph (how an empty document reads). */
+function isBlank(content: Block[]) {
+  return content.every((b) => (b.type ?? "paragraph") === "paragraph" && !b.children?.length && !(Array.isArray(b.content) && b.content.length));
+}
+
 function SubPages({ pageId }: { pageId: string }) {
   const kids = usePages(useShallow((s) => childrenOf(s.pages, pageId)));
   const navigate = useNavigate();
@@ -320,14 +325,6 @@ function Backlinks({ pageId }: { pageId: string }) {
         ))}
       </ul>
     </section>
-  );
-}
-
-function EditingElsewhereBanner({ name }: { name: string | null }) {
-  return (
-    <div className="border-b border-line px-4 py-2 text-center text-[14px] text-muted">
-      {name ?? "Someone"} is editing this page. It updates live; you can edit when they stop.
-    </div>
   );
 }
 

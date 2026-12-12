@@ -1,20 +1,6 @@
 import { SITE_URL, supabase } from "./supabase";
 import type { Block } from "./types";
 
-/** One id per browser tab, so two tabs of the same person also take turns editing. */
-export const editorId = (() => {
-  try {
-    const k = "margin:editor";
-    const existing = sessionStorage.getItem(k);
-    if (existing) return existing;
-    const id = `ed-${crypto.randomUUID()}`;
-    sessionStorage.setItem(k, id);
-    return id;
-  } catch {
-    return `ed-${crypto.randomUUID()}`;
-  }
-})();
-
 /** Every page has one link. What it opens depends on who follows it. */
 export const pageUrl = (pageId: string) => `${SITE_URL}/p/${pageId}`;
 
@@ -40,7 +26,6 @@ export type SharedState = {
   can_edit: boolean;
   via: Via;
   pages: { id: string; updated_at: string }[];
-  locks: { page_id: string; editor: string; name?: string | null }[];
 };
 
 async function rpc<T>(fn: string, args: Record<string, unknown>): Promise<T> {
@@ -71,35 +56,11 @@ function rpcOnExit(fn: string, args: Record<string, unknown>, accessToken?: stri
 
 /** A page someone shared, and the pages inside it. Null without access. */
 export const fetchTree = (pageId: string) => rpc<SharedTree | null>("shared_tree", { p_page_id: pageId });
-/** Cheap poll for an open shared page: what changed, who is editing. */
+/** Cheap poll for an open shared page: which pages changed. */
 export const fetchTreeState = (pageId: string) => rpc<SharedState | null>("shared_tree_state", { p_page_id: pageId });
-
-export const saveSharedPage = (pageId: string, content: Block[], searchText: string) =>
-  rpc<{ ok: boolean; reason?: string; updated_at?: string }>("shared_page_save", {
-    p_page_id: pageId,
-    p_editor: editorId,
-    p_content: content,
-    p_search_text: searchText,
-  });
-
-export const saveSharedPageOnExit = (pageId: string, content: Block[], searchText: string, accessToken: string) =>
-  rpcOnExit("shared_page_save", { p_page_id: pageId, p_editor: editorId, p_content: content, p_search_text: searchText }, accessToken);
 
 /** Links from before every page had one link (/s/<token>): the page they point at. */
 export const shareRoot = (token: string) => rpc<string | null>("share_root", { p_token: token });
-
-/** Take or renew the edit lock. Always without a token now; the server checks access. */
-export const lockPage = (pageId: string, token: string | null = null) =>
-  rpc<{ ok: boolean }>("lock_page", { p_page_id: pageId, p_editor: editorId, p_token: token });
-
-export const unlockPage = (pageId: string) =>
-  rpc<null>("unlock_page", { p_page_id: pageId, p_editor: editorId }).catch(() => null);
-
-export const unlockPageOnExit = (pageId: string) => rpcOnExit("unlock_page", { p_page_id: pageId, p_editor: editorId });
-
-/** Owner only: who holds the page's lock right now (their editor id and name), if anyone. */
-export const pageLockInfo = (pageId: string) =>
-  rpc<{ editor: string; name: string | null } | null>("page_lock_info", { p_page_id: pageId });
 
 /** Someone on a page shared by invite now, or (for its owner) someone who opened it before. */
 export type Viewer = {

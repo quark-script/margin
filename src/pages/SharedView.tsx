@@ -8,20 +8,17 @@ import { useTheme } from "../lib/theme";
 import { blocksToText, displayTitle } from "../lib/text";
 import { MEDIA_PREFIX } from "../lib/supabase";
 import { resolveFileUrl } from "../lib/media";
-import type { Block } from "../lib/types";
 import {
   fetchTree,
   fetchTreeState,
   recordLinkView,
-  saveSharedPage,
-  saveSharedPageOnExit,
   sharedFileUrl,
   shareRoot,
   type SharedPage as Page,
   type SharedTree,
 } from "../lib/share";
-import { useEditLock } from "../lib/useEditLock";
 import { usePresence } from "../lib/usePresence";
+import { collabUser, useLiveDoc, useLivePeople, withLivePeople } from "../lib/useLiveDoc";
 import { PageLinkContext } from "../lib/pageLinkContext";
 import { EditorBoundary } from "../components/EditorBoundary";
 import { IconButton, MenuItem, Popover } from "../components/Menu";
@@ -33,8 +30,11 @@ import { Login } from "./Login";
 const Editor = lazy(() => import("../components/Editor").then((m) => ({ default: m.Editor })));
 
 const POLL_MS = 5000;
-const SAVE_DEBOUNCE_MS = 800;
+// The open page's body comes live through its document; its row is fetched again for its title
+// at most this often while only it changes.
+const OPEN_PAGE_RELOAD_MS = 30_000;
 const href = (id: string) => `/p/${id}`;
+const noop = () => {};
 
 /** /p/:pageId for a signed-in person who isn't the owner: shown inside their app. */
 export function SharedPage({ pageId }: { pageId: string }) {
@@ -64,18 +64,16 @@ function SharedView({ pageId, layout }: { pageId: string; layout: "app" | "publi
   const session = useAuth((s) => s.session);
   const [tree, setTree] = useState<SharedTree | null | undefined>(undefined);
   const [failed, setFailed] = useState(false);
-  const [revs, setRevs] = useState<Record<string, number>>({});
-  const [holders, setHolders] = useState<Record<string, { editor: string; name?: string | null }>>({});
-  const [saveError, setSaveError] = useState<string | null>(null);
   const known = useRef<Record<string, string>>({}); // page id -> updated_at we last loaded
+  const lastLoad = useRef(0);
 
-  const load = useCallback(async (id: string, bump?: string[]) => {
+  const load = useCallback(async (id: string) => {
     try {
+      lastLoad.current = Date.now();
       const t = await fetchTree(id);
       setTree(t);
       setFailed(false);
       known.current = Object.fromEntries((t?.pages ?? []).map((p) => [p.id, p.updated_at]));
-      if (bump?.length) setRevs((r) => ({ ...r, ...Object.fromEntries(bump.map((x) => [x, (r[x] ?? 0) + 1])) }));
     } catch {
       setFailed(true);
     }
@@ -91,14 +89,19 @@ function SharedView({ pageId, layout }: { pageId: string; layout: "app" | "publi
   const current: Page | undefined = pages[pageId];
   const allowsEdit = Boolean(tree?.can_edit);
   const canEdit = allowsEdit && Boolean(session); // editing always needs an account
-  const holder = holders[current?.id ?? ""] ?? null;
-  const lock = useEditLock(current?.id ?? "", null, canEdit && Boolean(current), holder?.editor ?? null);
-  const accessToken = useRef<string | null>(null);
-  accessToken.current = session?.access_token ?? null;
-  const holdingRef = useRef(false);
-  holdingRef.current = lock.holding;
 
-  // Poll for changes and edit locks. Reload pages someone else changed; never the one being typed in.
+  // The page's document: everyone on the page edits it at once. Link visitors watch it live.
+  const live = useLiveDoc(current?.id ?? null, { kind: "shared", content: current?.content ?? [], canEdit });
+  const user = useMemo(() => collabUser(session), [session]);
+  const collab = useMemo(
+    () => (live.view ? { fragment: live.view.fragment, awareness: live.view.awareness, user } : undefined),
+    [live.view, user],
+  );
+  const livePeople = useLivePeople(live.view?.awareness ?? null, session?.user.id ?? null);
+  const isLive = useRef(false);
+  isLive.current = Boolean(live.view);
+
+  // Poll for changes to what was shared: pages added, moved, renamed or changed elsewhere.
   useEffect(() => {
     if (!tree) return;
     let alive = true;
@@ -107,13 +110,13 @@ function SharedView({ pageId, layout }: { pageId: string; layout: "app" | "publi
         const s = await fetchTreeState(tree.root_id);
         if (!alive) return;
         if (!s) return setTree(null);
-        setHolders(Object.fromEntries(s.locks.map((l) => [l.page_id, { editor: l.editor, name: l.name }])));
         const changed = s.pages.filter((p) => known.current[p.id] !== p.updated_at).map((p) => p.id);
+        const others = changed.filter((id) => id !== current?.id);
         const membership = s.pages.length !== Object.keys(known.current).length;
-        const skip = holdingRef.current && current ? current.id : null;
-        const reload = changed.filter((id) => id !== skip);
-        if (reload.length || membership || s.can_edit !== tree.can_edit || s.root_id !== tree.root_id) {
-          await load(current?.id ?? tree.root_id, reload);
+        const openOnly = changed.length > 0 && !others.length;
+        const due = openOnly && (!isLive.current || Date.now() - lastLoad.current >= OPEN_PAGE_RELOAD_MS);
+        if (others.length || due || membership || s.can_edit !== tree.can_edit || s.root_id !== tree.root_id) {
+          await load(current?.id ?? tree.root_id);
         }
       } catch {
         /* offline: try again next tick */
@@ -123,53 +126,18 @@ function SharedView({ pageId, layout }: { pageId: string; layout: "app" | "publi
       alive = false;
       clearInterval(t);
     };
-  }, [tree, load, current]);
+  }, [tree, load, current?.id]);
 
-  // Debounced saves while holding the lock.
-  const pending = useRef<{ id: string; blocks: Block[] } | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const flush = useCallback(async () => {
-    if (timer.current) clearTimeout(timer.current);
-    const p = pending.current;
-    pending.current = null;
-    if (!p) return;
-    try {
-      const r = await saveSharedPage(p.id, p.blocks, blocksToText(p.blocks));
-      if (!r.ok) setSaveError("Someone else started editing, so your last change wasn't saved.");
-      else {
-        setSaveError(null);
-        if (r.updated_at) known.current[p.id] = r.updated_at;
-      }
-    } catch {
-      pending.current = pending.current ?? p; // keep it for the next attempt
-      setSaveError("Couldn't save. Check your connection.");
-    }
-  }, []);
-
+  // The open page changed on the server: its document catches up (or, without one yet, starts
+  // again from the new content if nobody edited it here).
+  const seen = useRef<{ id: string; updated_at: string } | null>(null);
+  const { rowChanged } = live;
   useEffect(() => {
-    const onHide = () => {
-      if (timer.current) clearTimeout(timer.current);
-      const p = pending.current;
-      pending.current = null;
-      if (p && accessToken.current) saveSharedPageOnExit(p.id, p.blocks, blocksToText(p.blocks), accessToken.current);
-    };
-    window.addEventListener("pagehide", onHide);
-    return () => {
-      window.removeEventListener("pagehide", onHide);
-      void flush();
-    };
-  }, [flush, current?.id]);
-
-  const onChange = useCallback(
-    (blocks: Block[]) => {
-      if (!current || !lock.holding) return;
-      lock.activity();
-      pending.current = { id: current.id, blocks };
-      if (timer.current) clearTimeout(timer.current);
-      timer.current = setTimeout(() => void flush(), SAVE_DEBOUNCE_MS);
-    },
-    [current, lock, flush],
-  );
+    if (!current) return;
+    const before = seen.current;
+    seen.current = { id: current.id, updated_at: current.updated_at };
+    if (before?.id === current.id && before.updated_at !== current.updated_at) rowChanged(current.content);
+  }, [current, rowChanged]);
 
   const resolveLink = useCallback(
     (id: string) => (pages[id] ? { title: displayTitle(pages[id].title), icon: pages[id].icon, href: href(id) } : null),
@@ -194,6 +162,7 @@ function SharedView({ pageId, layout }: { pageId: string; layout: "app" | "publi
 
   // Invited: who else is here. Through the link: one visit counted, nobody identified.
   const presence = usePresence(current?.id ?? "", layout === "app" && tree?.via === "invite" && Boolean(session));
+  const people = useMemo(() => withLivePeople(presence.people, livePeople), [presence.people, livePeople]);
   useEffect(() => {
     if (tree?.via !== "link") return;
     const key = `margin:link-visit:${tree.root_id}`;
@@ -234,32 +203,37 @@ function SharedView({ pageId, layout }: { pageId: string; layout: "app" | "publi
     .filter((p) => p.parent_id === current.id)
     .sort((a, b) => a.position - b.position || a.created_at.localeCompare(b.created_at));
 
-  // Only say something when it matters: read-only, or someone else has the page.
-  const status = lock.heldByOther ? `${holder?.name ?? "Someone"} is editing` : !allowsEdit ? "View only" : null;
+  // Only say something when it matters.
+  const status = !allowsEdit ? "View only" : null;
   const statusEl = status && <span className="shrink-0 px-2 text-[13px] text-muted">{status}</span>;
 
   const article = (
     <article className="mx-auto w-full max-w-[760px] px-5 pb-[30vh] pt-10 sm:px-14 sm:pt-16">
       {current.icon && <div className="mb-2 text-[56px] leading-none">{current.icon}</div>}
       <h1 className="page-title text-ink">{displayTitle(current.title)}</h1>
-      {saveError && <p className="mt-3 text-[13px] text-danger">{saveError}</p>}
+      {live.failed && canEdit && (
+        <p className="mt-3 text-[13px] text-danger">This page couldn't open for editing. Reload to try again.</p>
+      )}
       <div className="mt-2 sm:-mx-[54px]">
-        <EditorBoundary key={`${current.id}:${revs[current.id] ?? 0}`} fallbackText={blocksToText(current.content)}>
-          <Suspense fallback={<div className="h-7 sm:px-[54px]" />}>
-            <Editor
-              key={`${current.id}:${revs[current.id] ?? 0}`}
-              pageId={current.id}
-              rev={revs[current.id] ?? 0}
-              initialContent={current.content}
-              isDark={isDark}
-              editable={canEdit && !lock.heldByOther}
-              onChange={onChange}
-              files={files}
-              linkCandidates={linkCandidates}
-              onFocusChange={(focused) => (focused ? void lock.acquire() : (void flush(), lock.blurred()))}
-            />
-          </Suspense>
-        </EditorBoundary>
+        {!live.view && !live.failed ? (
+          <div className="h-7 sm:px-[54px]" />
+        ) : (
+          <EditorBoundary key={`${current.id}:${live.view?.version ?? 0}`} fallbackText={blocksToText(current.content)}>
+            <Suspense fallback={<div className="h-7 sm:px-[54px]" />}>
+              <Editor
+                key={`${current.id}:${live.view?.version ?? 0}`}
+                pageId={current.id}
+                initialContent={current.content}
+                collab={collab}
+                isDark={isDark}
+                editable={canEdit && Boolean(live.view?.canEdit)}
+                onChange={noop}
+                files={files}
+                linkCandidates={linkCandidates}
+              />
+            </Suspense>
+          </EditorBoundary>
+        )}
       </div>
       {children.length > 0 && (
         <section className="mt-10 border-t border-line pt-4">
@@ -289,7 +263,7 @@ function SharedView({ pageId, layout }: { pageId: string; layout: "app" | "publi
             right={
               <>
                 {statusEl}
-                <Facepile people={presence.people} ownerView={presence.ownerView} />
+                <Facepile people={people} ownerView={presence.ownerView} />
                 {tree.via === "invite" && <ShareMenu pageId={current.id} invited />}
                 {tree.via === "invite" && (
                   <InvitedActions
@@ -299,7 +273,7 @@ function SharedView({ pageId, layout }: { pageId: string; layout: "app" | "publi
                       useUi.getState().setHistory({
                         pageId: current.id,
                         title: current.title,
-                        invited: { onRestored: () => void load(current.id, [current.id]) },
+                        invited: { onRestored: () => void load(current.id) },
                       })
                     }
                   />

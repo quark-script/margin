@@ -23,6 +23,8 @@ type Tree = Map<string, TreePage>;
 const md = () => import("./markdown.js");
 const fromMarkdown: typeof import("./markdown.js").fromMarkdown = async (...a) => (await md()).fromMarkdown(...a);
 const toMarkdown: typeof import("./markdown.js").toMarkdown = async (...a) => (await md()).toMarkdown(...a);
+// Pages' documents, the same way: they bring in the editor's converter.
+const docs = () => import("./docs.js");
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const MAX_MARKDOWN = 100_000;
 const MAX_READ = 100_000;
@@ -100,12 +102,26 @@ async function guard(store: Store, write: boolean) {
   );
 }
 
-async function ensureFree(store: Store, page: TreePage) {
-  const who = await store.editingNow(page.id);
-  if (who) throw new ToolError(`${who} is editing "${displayTitle(page.title)}" in Margin right now. Try again in a minute.`);
+/**
+ * Change a page's body, through its document when it has one, so people typing in the page at
+ * the same time keep what they type.
+ */
+async function changeBody(store: Store, page: TreePage, change: (current: Block[]) => Block[]) {
+  if (!(await (await docs()).changeBody(store, page.id, change))) throw new ToolError("That page isn't available anymore.");
+}
+
+/** The page's body: its readable copy, or its document when the copy hasn't caught up yet. */
+async function bodyOf(store: Store, id: string, copy: Block[] | null): Promise<Block[]> {
+  const meta = await store.docPull(id, Number.MAX_SAFE_INTEGER);
+  if (meta?.seed_hash && meta.mirror_seq < meta.last_seq) {
+    const all = await store.docPull(id, 0);
+    if (all?.seed_hash) return (await docs()).bodyOf(all.updates);
+  }
+  return copy ?? [];
 }
 
 /** Drop empty paragraphs at the end, so appended content follows the last real line. */
+const appended = (blocks: Block[], more: Block[]) => [...trimEnd(blocks), ...more];
 function trimEnd(blocks: Block[]) {
   const out = [...blocks];
   while (out.length) {
@@ -124,7 +140,8 @@ const nextPosition = (tree: Tree, parent: string | null) =>
 async function pageText(ctx: Context, tree: Tree, page: TreePage) {
   const full = await ctx.store.page(page.id);
   if (!full) throw new ToolError("That page isn't available anymore.");
-  let md = await toMarkdown(full.content ?? [], tree, ctx.origin, (path) => ctx.store.fileLink(path));
+  const body = await bodyOf(ctx.store, page.id, full.content);
+  let md = await toMarkdown(body, tree, ctx.origin, (path) => ctx.store.fileLink(path));
   if (md.length > MAX_READ) {
     md = `${md.slice(0, MAX_READ)}\n\n[Cut off here: the page is longer than ${MAX_READ.toLocaleString("en")} characters. Don't send this copy back with update_page; use append_to_page instead.]`;
   }
@@ -287,12 +304,9 @@ export function registerTools(server: McpServer, ctx: Context) {
     run(ctx, true, async ({ page, content }: { page: string; content: string }) => {
       const tree = await loadTree(store);
       const target = find(tree, page);
-      await ensureFree(store, target);
-      const full = await store.page(target.id);
-      if (!full) throw new ToolError("That page isn't available anymore.");
-      const blocks = [...trimEnd(full.content ?? []), ...(await fromMarkdown(content, tree, (id) => trashed(tree, id)))];
+      const more = await fromMarkdown(content, tree, (id) => trashed(tree, id));
       await store.seal(target.id);
-      await store.updatePage(target.id, { content: blocks, search_text: searchText(blocks) });
+      await changeBody(store, target, (current) => appended(current, more));
       await store.seal(target.id);
       return `Added to "${displayTitle(target.title)}".\nLink: ${ctx.origin}/p/${target.id}`;
     }),
@@ -318,17 +332,13 @@ export function registerTools(server: McpServer, ctx: Context) {
       }
       const tree = await loadTree(store);
       const target = find(tree, page);
-      await ensureFree(store, target);
       const patch: Parameters<Store["updatePage"]>[1] = {};
       if (title !== undefined) patch.title = title;
       if (icon !== undefined) patch.icon = icon || null;
-      if (content !== undefined) {
-        const blocks = await fromMarkdown(content, tree, (id) => trashed(tree, id));
-        patch.content = blocks;
-        patch.search_text = searchText(blocks);
-      }
+      const blocks = content !== undefined ? await fromMarkdown(content, tree, (id) => trashed(tree, id)) : null;
       await store.seal(target.id);
-      await store.updatePage(target.id, patch);
+      if (blocks) await changeBody(store, target, () => blocks);
+      if (title !== undefined || icon !== undefined) await store.updatePage(target.id, patch);
       await store.seal(target.id);
       const changed = [title !== undefined && "title", icon !== undefined && "icon", content !== undefined && "content"].filter(Boolean);
       return `Updated the ${changed.join(" and ")} of "${title ?? displayTitle(target.title)}". The previous version is in its version history.\nLink: ${ctx.origin}/p/${target.id}`;
@@ -379,11 +389,8 @@ export function registerTools(server: McpServer, ctx: Context) {
         await store.seal(id);
         return `Started the daily note for ${day} with your text.\nPage id: ${id}\nLink: ${ctx.origin}/p/${id}`;
       }
-      await ensureFree(store, note);
-      const full = await store.page(note.id);
-      const merged = [...trimEnd(full?.content ?? []), ...blocks];
       await store.seal(note.id);
-      await store.updatePage(note.id, { content: merged, search_text: searchText(merged) });
+      await changeBody(store, note, (current) => appended(current, blocks));
       await store.seal(note.id);
       return `Added to the daily note for ${day}.\nPage id: ${note.id}\nLink: ${ctx.origin}/p/${note.id}`;
     }),

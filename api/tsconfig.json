@@ -12,5 +12,13 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["./**/*.ts", "../src/lib/blockTree.ts", "../src/lib/text.ts", "../src/lib/types.ts"]
+  "include": [
+    "./**/*.ts",
+    "../src/lib/blockTree.ts",
+    "../src/lib/text.ts",
+    "../src/lib/types.ts",
+    "../src/lib/blockSchema.ts",
+    "../src/lib/docs/convert.ts",
+    "../src/lib/docs/hash.ts"
+  ]
 }

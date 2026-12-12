@@ -25,6 +25,17 @@ export type NewPage = {
   position: number;
 };
 export type PagePatch = Partial<Pick<NewPage, "title" | "icon" | "content" | "search_text">>;
+export type DocUpdate = { seq: number; data: string };
+/** A page's document (notes.doc_pull): no seed_hash while it has none. */
+export type DocPull = {
+  access: "edit" | "view";
+  seed_hash: string | null;
+  last_seq: number;
+  mirror_seq: number;
+  count: number;
+  updates: DocUpdate[];
+};
+export type DocPushed = { seq?: number; prev?: number; mirrored?: boolean; missing?: boolean };
 
 /** What the tools need from the database: Supabase as the caller in production, memory in tests. */
 export interface Store {
@@ -35,11 +46,16 @@ export interface Store {
   page(id: string): Promise<FullPage | null>;
   search(query: string, limit: number): Promise<Hit[]>;
   insertPage(page: NewPage): Promise<{ updated_at: string }>;
+  /** Refused with code MDOC1 for content of a page that has a document (see docs.ts). */
   updatePage(id: string, patch: PagePatch): Promise<{ updated_at: string }>;
   /** Close the page's open version, so the next change starts its own. */
   seal(id: string): Promise<void>;
-  /** Who is editing the page in Margin right now (shared pages take turns), if anyone. */
-  editingNow(id: string): Promise<string | null>;
+  /** The page's document from update `after` on. Null without access. */
+  docPull(id: string, after: number): Promise<DocPull | null>;
+  /** Store an update to it (base64), with its readable copy if nobody stored one after `after`. */
+  docPush(id: string, update: string, after: number, content: Block[], searchText: string): Promise<DocPushed>;
+  /** Write its readable copy as of update `seq`, if that's still the newest. */
+  docMirror(id: string, seq: number, content: Block[], searchText: string): Promise<{ ok: boolean }>;
   /** A link to a stored file that works for a week. */
   fileLink(path: string): Promise<string | null>;
 }
@@ -48,8 +64,8 @@ const TREE_COLUMNS = "id,parent_id,title,icon,position,is_archived,created_at,up
 
 /** The Store over Supabase, as the caller: `db` sends their access token, so RLS applies. */
 export function supabaseStore(db: SupabaseClient<any, "public", "notes">, userId: string): Store {
-  const check = (what: string, error: { message?: string } | null) => {
-    if (error) throw new Error(`${what}: ${error.message ?? "failed"}`);
+  const check = (what: string, error: { message?: string; code?: string } | null) => {
+    if (error) throw Object.assign(new Error(`${what}: ${error.message ?? "failed"}`), { code: error.code });
   };
   return {
     async take(write) {
@@ -94,10 +110,26 @@ export function supabaseStore(db: SupabaseClient<any, "public", "notes">, userId
       const { error } = await db.rpc("seal_page_versions", { p_page_id: id });
       check("history", error);
     },
-    async editingNow(id) {
-      const { data, error } = await db.rpc("page_lock_info", { p_page_id: id });
-      if (error || !data) return null;
-      return (data as { name?: string | null }).name || "Someone";
+    async docPull(id, after) {
+      const { data, error } = await db.rpc("doc_pull", { p_page_id: id, p_after: after });
+      check("document", error);
+      return (data as DocPull | null) ?? null;
+    },
+    async docPush(id, update, after, content, searchText) {
+      const { data, error } = await db.rpc("doc_push", {
+        p_page_id: id,
+        p_data: update,
+        p_after: after,
+        p_content: content,
+        p_search_text: searchText,
+      });
+      check("save", error);
+      return data as DocPushed;
+    },
+    async docMirror(id, seq, content, searchText) {
+      const { data, error } = await db.rpc("doc_mirror", { p_page_id: id, p_seq: seq, p_content: content, p_search_text: searchText });
+      check("save", error);
+      return data as { ok: boolean };
     },
     async fileLink(path) {
       const { data } = await db.storage.from(MEDIA_BUCKET).createSignedUrl(path, 60 * 60 * 24 * 7);

@@ -6,52 +6,24 @@ import {
   type DefaultReactSuggestionItem,
 } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/mantine";
-import { BlockNoteSchema, defaultInlineContentSpecs, type BlockNoteEditor, type PartialBlock } from "@blocknote/core";
+import type { BlockNoteEditor, PartialBlock } from "@blocknote/core";
 import { filterSuggestionItems } from "@blocknote/core/extensions";
 import { en } from "@blocknote/core/locales";
+import { withCollaboration, type CollaborationUser } from "@blocknote/core/yjs";
+import type { Awareness } from "y-protocols/awareness";
+import type * as Y from "yjs";
 import { FilePlus, FileText, Link2 } from "lucide-react";
 import "@blocknote/mantine/style.css";
 import { supabase } from "../lib/supabase";
 import { FILE_TYPES, formatBytes, MAX_FILE_BYTES, resolveFileUrl, STORAGE_LIMIT_BYTES, storageUsed, uploadToStorage } from "../lib/media";
 import { LOCAL_ID, saveLocalFile } from "../lib/local";
 import type { Block } from "../lib/types";
+import { schema, toKnownContent } from "../lib/editorSchema";
 import { isTrashed, sharedWithOthers, usePages } from "../store/pages";
 import { useUi } from "../store/ui";
 import { displayTitle } from "../lib/text";
-import { pageLinkSpec } from "./PageLink";
 
-const schema = BlockNoteSchema.create({
-  inlineContentSpecs: { ...defaultInlineContentSpecs, pageLink: pageLinkSpec },
-});
 type Ed = typeof schema.BlockNoteEditor;
-
-/**
- * Content written by a newer version of the app can contain block or inline types this
- * version doesn't know, and the editor refuses to open such a document. Show unknown blocks
- * as paragraphs and unknown inline content as text instead.
- */
-function toKnownContent(blocks: Block[]): Block[] {
-  const blockTypes = new Set(Object.keys(schema.blockSchema));
-  const inlineTypes = new Set([...Object.keys(schema.inlineContentSchema), "text", "link"]);
-  const inline = (c: unknown): unknown => {
-    if (!Array.isArray(c)) return c;
-    return c.map((n) => {
-      const node = n as { type?: string; text?: string; content?: unknown };
-      if (!node || typeof node !== "object" || inlineTypes.has(node.type ?? "")) return n;
-      return { type: "text", text: typeof node.text === "string" ? node.text : "", styles: {} };
-    });
-  };
-  return blocks.map((b) => {
-    const known = blockTypes.has(b.type ?? "paragraph");
-    const content = Array.isArray(b.content) ? inline(b.content) : known ? b.content : undefined;
-    return {
-      ...b,
-      ...(known ? {} : { type: "paragraph", props: {} }),
-      content,
-      children: b.children ? toKnownContent(b.children) : b.children,
-    } as Block;
-  });
-}
 
 const LINK_TRIGGER = "[[";
 
@@ -164,10 +136,14 @@ async function upload(file: File, pageId: string) {
 }
 
 
+/** A page's document, edited together: what the editor shows and changes, and who else is in it. */
+export type Collab = { fragment: Y.XmlFragment; awareness: Awareness; user: CollaborationUser };
+
 type Props = {
   pageId: string;
-  rev: number;
+  /** The content to show, for an editor that isn't bound to a document. */
   initialContent: Block[];
+  collab?: Collab;
   isDark: boolean;
   editable: boolean;
   onChange: (blocks: Block[]) => void;
@@ -179,13 +155,13 @@ type Props = {
 };
 
 /**
- * The editor is recreated only when the page changes or another device changed this page's
- * content (`rev`). Local typing never recreates it, so the cursor never jumps.
+ * The editor is recreated only when the page (or its document) changes. Bound to a document,
+ * edits from others appear in place and the cursor stays where it is.
  */
 export function Editor({
   pageId,
-  rev,
   initialContent,
+  collab,
   isDark,
   editable,
   onChange,
@@ -194,16 +170,29 @@ export function Editor({
   linkCandidates,
   onFocusChange,
 }: Props) {
+  const options = {
+    schema,
+    uploadFile: files ? files.upload : (file: File, blockId?: string) => uploadFile(file, pageId, blockId),
+    resolveFileUrl: files ? files.resolve : resolveFileUrl,
+    animations: false,
+    dictionary,
+  };
   const editor = useCreateBlockNote(
-    {
-      schema,
-      initialContent: initialContent.length ? (toKnownContent(initialContent) as unknown as PartialBlock<typeof schema.blockSchema, typeof schema.inlineContentSchema, typeof schema.styleSchema>[]) : undefined,
-      uploadFile: files ? files.upload : (file: File, blockId?: string) => uploadFile(file, pageId, blockId),
-      resolveFileUrl: files ? files.resolve : resolveFileUrl,
-      animations: false,
-      dictionary,
-    },
-    [pageId, rev],
+    collab
+      ? withCollaboration({
+          ...options,
+          collaboration: {
+            fragment: collab.fragment,
+            user: collab.user,
+            provider: { awareness: collab.awareness },
+            showCursorLabels: "activity",
+          },
+        })
+      : {
+          ...options,
+          initialContent: initialContent.length ? (toKnownContent(initialContent) as unknown as PartialBlock<typeof schema.blockSchema, typeof schema.inlineContentSchema, typeof schema.styleSchema>[]) : undefined,
+        },
+    [pageId, collab?.fragment],
   );
 
   const onChangeRef = useRef(onChange);

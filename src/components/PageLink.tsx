@@ -5,21 +5,15 @@ import { useNavigate } from "react-router-dom";
 import { isTrashed, usePages } from "../store/pages";
 import { displayTitle } from "../lib/text";
 import { PageLinkContext, type LinkTarget } from "../lib/pageLinkContext";
+import { pageLinkConfig } from "../lib/blockSchema";
 
 /**
  * A link to another page, stored by id. It always shows the page's current title and icon,
  * so renaming a page updates every link to it.
  */
-export const pageLinkSpec = createReactInlineContentSpec(
-  {
-    type: "pageLink",
-    propSchema: { pageId: { default: "" } },
-    content: "none",
-  },
-  {
-    render: ({ inlineContent }) => <PageLinkChip id={inlineContent.props.pageId} />,
-  },
-);
+export const pageLinkSpec = createReactInlineContentSpec(pageLinkConfig, {
+  render: ({ inlineContent }) => <PageLinkChip id={inlineContent.props.pageId} />,
+});
 
 function PageLinkChip({ id }: { id: string }) {
   const resolve = useContext(PageLinkContext);

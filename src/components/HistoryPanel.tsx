@@ -46,6 +46,13 @@ function summary(c: Comparison) {
   return parts.length ? parts.join(" · ") : "no visible changes";
 }
 
+/** Who wrote a version: you, and everyone else who edited the page while it was open. */
+function byLine(r: VersionRow) {
+  const names = [...(r.mine ? ["You"] : []), ...(r.editors ?? [])];
+  if (!names.length) names.push(r.editor ?? "Someone");
+  return names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
 const pageTitle = (id: string) => {
   const page = usePages.getState().pages[id];
   return page ? displayTitle(page.title) : "Page";
@@ -213,7 +220,7 @@ export function HistoryPanel() {
                       {i === 0 && <span className="ml-1.5 text-[12px] text-muted">Current</span>}
                     </span>
                     <span className="text-[12px] text-muted">
-                      {r.mine ? "You" : (r.editor ?? "Someone")}
+                      {byLine(r)}
                       {r.via ? `, via ${r.via}` : ""}
                     </span>
                   </button>
@@ -258,7 +265,6 @@ export function HistoryPanel() {
                             <Editor
                               key={selected ?? 0}
                               pageId={`version-${selected}`}
-                              rev={0}
                               initialContent={preview.content ?? []}
                               isDark={isDark}
                               editable={false}

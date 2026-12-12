@@ -186,6 +186,13 @@ await step("body edited on another device reloads the open editor", async () => 
   await editor().getByText("Written on my phone").waitFor({ timeout: 4000 });
 });
 
+await step("a body edit that arrives while the page is still opening shows too", async () => {
+  const id = byTitle("Margin app").id;
+  await page.locator("article section").getByRole("link", { name: "Margin app" }).click();
+  be.remoteWrite(id, { content: [{ id: "b2", type: "paragraph", props: {}, content: [{ type: "text", text: "Also from my phone", styles: {} }], children: [] }], search_text: "Also from my phone" });
+  await editor().getByText("Also from my phone").waitFor({ timeout: 4000 });
+});
+
 await step("page deleted on another device disappears live (realtime DELETE)", async () => {
   const id = byTitle("Projects (from phone)").id;
   be.remoteDelete(id);

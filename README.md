@@ -18,10 +18,10 @@ Live at [margin.dhanpulse.in](https://margin.dhanpulse.in). Built with React, Ty
 - **Pages**: nested pages, favorites, trash, `[[` links with backlinks, daily notes, search
 - **Editor**: blocks, to-dos, tables, code, images and PDFs (10 MB each, 100 MB per account)
 - **Offline first**: everything is saved on the device first and syncs in the background, live
-  across devices. Without an account nothing leaves the browser. Sync can be turned off per
-  device; then only shared pages sync
+  across devices, and edits made offline merge. Without an account nothing leaves the browser.
+  Sync can be turned off per device; then only shared pages sync
 - **Sharing**: invite people by email as Full access, Can edit or Can view, or open a page to
-  anyone with the link. People take turns editing, and everyone else sees who is
+  anyone with the link. Everyone who can edit types in the page at once and sees the others' cursors
 - **Version history**: what changed in each version, highlighted, and restore
 - **Presence**: faces show who has a shared page open; the owner also sees who viewed it
 - **Import and export**: Markdown in (an Obsidian vault as a .zip) and out, a page as PDF
