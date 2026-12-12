@@ -1,19 +1,20 @@
 import { useRef, useState } from "react";
-import type { Viewer } from "../lib/share";
+import type { Face } from "../lib/useLiveDoc";
+import { goToPerson } from "../lib/cursors";
 import { timeAgo } from "../lib/text";
 import { Popover } from "./Menu";
 
 const SHOWN = 3;
 
-const nameOf = (p: Viewer) => p.name ?? p.email ?? "Someone";
-function status(p: Viewer) {
+const nameOf = (p: Face) => p.name ?? p.email ?? "Someone";
+function status(p: Face) {
   if (p.editing) return "Editing now";
   if (p.here) return "Here now";
   if (!p.last_seen_at) return "";
   return `Viewed ${timeAgo(p.last_seen_at)}${p.visits && p.visits > 1 ? `, ${p.visits} visits` : ""}`;
 }
 
-function Avatar({ person }: { person: Viewer }) {
+function Avatar({ person }: { person: Face }) {
   const [failed, setFailed] = useState(false);
   return person.avatar && !failed ? (
     <img
@@ -31,11 +32,12 @@ function Avatar({ person }: { person: Viewer }) {
 }
 
 /**
- * Who is on a page shared by invite: people here now in full, and for its owner, who opened it
- * before, faded. Hover a face for who it is; click for the list.
+ * Who is on a page: people here now in full, and for the owner of a page shared by invite, who
+ * opened it before, faded. Hover a face for who it is. Someone typing has a ring in their cursor's
+ * color: click them to go to where they are in the page. Click anyone else, or the count, for the list.
  */
-export function Facepile({ people, ownerView }: { people: Viewer[]; ownerView: boolean }) {
-  const btn = useRef<HTMLButtonElement>(null);
+export function Facepile({ people, ownerView }: { people: Face[]; ownerView: boolean }) {
+  const pile = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   if (!people.length) return null;
 
@@ -47,24 +49,46 @@ export function Facepile({ people, ownerView }: { people: Viewer[]; ownerView: b
     ? `${here.length === 1 ? nameOf(here[0]) : `${here.length} people`} on this page now`
     : "People who viewed this page";
 
-  const list = (title: string, group: Viewer[]) => (
+  /** To where they're typing; the list if they aren't, or their cursor isn't in the page's text. */
+  const pick = (p: Face) => {
+    if (p.editing && goToPerson(p.id)) setOpen(false);
+    else setOpen((v) => !v);
+  };
+
+  const row = (p: Face) => (
+    <>
+      <span className={`h-7 w-7 shrink-0 ${p.here ? "" : "opacity-60"}`}>
+        <Avatar person={p} />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[14px] text-ink">
+          {nameOf(p)}
+          {p.owner && <span className="text-muted"> (owner)</span>}
+        </span>
+        <span className="block truncate text-[12px] text-muted">
+          {[p.email, status(p)].filter(Boolean).join(" · ")}
+        </span>
+      </span>
+    </>
+  );
+
+  const list = (title: string, group: Face[]) => (
     <section className="py-1">
       <h3 className="px-3 pb-1 pt-1.5 text-[12px] font-medium text-muted">{title}</h3>
       <ul>
         {group.map((p) => (
-          <li key={p.id} className="flex items-center gap-2.5 px-3 py-1.5">
-            <span className={`h-7 w-7 shrink-0 ${p.here ? "" : "opacity-60"}`}>
-              <Avatar person={p} />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[14px] text-ink">
-                {nameOf(p)}
-                {p.owner && <span className="text-muted"> (owner)</span>}
-              </span>
-              <span className="block truncate text-[12px] text-muted">
-                {[p.email, status(p)].filter(Boolean).join(" · ")}
-              </span>
-            </span>
+          <li key={p.id}>
+            {p.editing ? (
+              <button
+                onClick={() => goToPerson(p.id) && setOpen(false)}
+                className="flex w-full items-center gap-2.5 rounded-md px-3 py-1.5 text-left hover:bg-hover"
+              >
+                {row(p)}
+                <span className="sr-only">: go to where they're typing</span>
+              </button>
+            ) : (
+              <div className="flex items-center gap-2.5 px-3 py-1.5">{row(p)}</div>
+            )}
           </li>
         ))}
       </ul>
@@ -73,33 +97,46 @@ export function Facepile({ people, ownerView }: { people: Viewer[]; ownerView: b
 
   return (
     <>
-      <button
-        ref={btn}
-        aria-label={label}
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-        className="flex h-8 shrink-0 items-center gap-1 rounded-md px-1 hover:bg-hover"
-      >
+      <div ref={pile} role="group" aria-label={label} className="flex h-8 shrink-0 items-center gap-1 px-1">
         <span className="flex -space-x-1.5">
           {shown.map((p) => (
-            <span key={p.id} className="group relative h-6 w-6 rounded-full bg-paper ring-2 ring-paper">
+            <button
+              key={p.id}
+              aria-label={p.editing ? `Go to where ${nameOf(p)} is typing` : [nameOf(p), status(p)].filter(Boolean).join(", ")}
+              aria-haspopup={p.editing ? undefined : "menu"}
+              aria-expanded={p.editing ? undefined : open}
+              onClick={() => pick(p)}
+              // Round when focused too: the focus outline's own rule (index.css) would square it.
+              style={{ borderRadius: 9999, ...(p.editing && p.color ? { boxShadow: `0 0 0 2px ${p.color}` } : {}) }}
+              className="group relative h-6 w-6 bg-paper ring-2 ring-paper hover:z-10"
+            >
               <span className={`block h-full w-full ${p.here ? "" : "opacity-40 grayscale"}`}>
                 <Avatar person={p} />
               </span>
               <span
                 role="presentation"
-                className="pointer-events-none absolute right-0 top-full z-50 mt-2 hidden w-max max-w-[240px] rounded-lg bg-pop px-3 py-2 text-left shadow-pop group-hover:block"
+                className="pointer-events-none absolute right-0 top-full z-50 mt-2 hidden w-max max-w-[240px] rounded-lg bg-pop px-3 py-2 text-left shadow-pop group-hover:block group-focus-visible:block"
               >
                 <span className="block truncate text-[13px] font-medium text-ink">{nameOf(p)}</span>
                 {p.email && <span className="block truncate text-[12px] text-muted">{p.email}</span>}
                 <span className="block text-[12px] text-muted">{status(p)}</span>
               </span>
-            </span>
+            </button>
           ))}
         </span>
-        {more > 0 && <span className="pr-0.5 text-[12px] text-muted">+{more}</span>}
-      </button>
-      <Popover anchor={btn.current} open={open} onClose={() => setOpen(false)} align="end" width={280}>
+        {more > 0 && (
+          <button
+            aria-label={`${more} more`}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+            className="h-6 rounded-md px-1 text-[12px] text-muted hover:bg-hover hover:text-ink"
+          >
+            +{more}
+          </button>
+        )}
+      </div>
+      <Popover anchor={pile.current} open={open} onClose={() => setOpen(false)} align="end" width={280}>
         <div className="py-1">
           {here.length > 0 && list("Here now", here)}
           {before.length > 0 && list("Viewed this page", before)}

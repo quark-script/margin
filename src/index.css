@@ -159,6 +159,17 @@ button {
   color: var(--faint) !important;
 }
 
+/* Someone's name on their cursor for a moment after you click their face (src/lib/cursors.ts),
+   as BlockNote shows it while they type. */
+.bn-editor .bn-collaboration-cursor__base[data-found] .bn-collaboration-cursor__label {
+  max-height: 1.1rem;
+  max-width: 20rem;
+  padding: 0.1rem 0.3rem;
+  top: -17px;
+  left: 0;
+  border-radius: 3px 3px 3px 0;
+}
+
 /* Give the drag handle room on desktop; hide it on touch where it's unusable */
 @media (pointer: coarse) {
   .bn-side-menu {

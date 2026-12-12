@@ -1,7 +1,7 @@
 // Co-editing: two people, or one person's two devices, typing in one page at
 // once, through each page's document, its channel and the server's updates.
 import { chromium } from "playwright";
-import { createBackend, EMAIL, PASSWORD, UID, GUEST_EMAIL, GUEST_PASSWORD, GUEST_UID, SUPA } from "./mock.mjs";
+import { createBackend, EMAIL, PASSWORD, UID, GUEST_EMAIL, GUEST_PASSWORD, GUEST_UID, GOOGLE_UID, SUPA } from "./mock.mjs";
 
 const BASE = "http://localhost:4173";
 const SHOTS = new URL("../output", import.meta.url).pathname;
@@ -18,12 +18,15 @@ const PLAN = "dddddddd-0000-4000-8000-000000000001"; // shared with rahul, who c
 const IDEAS = "dddddddd-0000-4000-8000-000000000002"; // the owner's own, on two devices
 const LOG = "dddddddd-0000-4000-8000-000000000003"; // anyone with the link can view
 const READING = "dddddddd-0000-4000-8000-000000000004"; // saved by an older version of the app
+const NOTES = "dddddddd-0000-4000-8000-000000000005"; // anyone with the link can edit; long enough to scroll
 seed(PLAN, "Trip plan", [para("p1", "Flights booked."), para("p2", "Hotel near the beach."), para("p3", "Pack sunscreen.")]);
 seed(IDEAS, "Ideas", [para("i1", "First idea."), para("i2", "Second idea.")], { position: 1 });
 seed(LOG, "Build log", [para("l1", "Day one.")], { position: 2 });
 seed(READING, "Reading list", [para("r1", "Dune."), para("r2", "Piranesi.")], { position: 3 });
+seed(NOTES, "Meeting notes", Array.from({ length: 80 }, (_, i) => para(`n${i}`, `Point ${i + 1}.`)), { position: 4 });
 be.members.push({ page_id: PLAN, owner_id: UID, email: GUEST_EMAIL, can_edit: true, can_share: false, created_at: now() });
 be.shares.set(LOG, { page_id: LOG, token: "tok-log", can_edit: false, views: 0, last_viewed_at: null });
+be.shares.set(NOTES, { page_id: NOTES, token: "tok-notes", can_edit: true, views: 0, last_viewed_at: null });
 
 const opts = { viewport: { width: 1280, height: 860 } };
 const ownerCtx = await browser.newContext(opts), guestCtx = await browser.newContext(opts), phoneCtx = await browser.newContext({ viewport: { width: 1100, height: 860 } });
@@ -116,8 +119,12 @@ await step("each sees the other's cursor with their name, and who's editing", as
   await editorOf(guest).locator(".bn-inline-content").nth(2).click();
   await until(async () => (await editorOf(owner).locator(".bn-collaboration-cursor__label", { hasText: "rahul" }).count()) === 1, "owner sees rahul's cursor");
   await until(async () => (await editorOf(guest).locator(".bn-collaboration-cursor__label", { hasText: "me" }).count()) === 1, "rahul sees the owner's cursor");
-  const pile = owner.getByRole("button", { name: /on this page now/ });
+  const pile = owner.getByRole("group", { name: /on this page now/ });
   await until(async () => (await pile.getAttribute("aria-label")) === "rahul on this page now", "owner's faces show rahul");
+  // Typing: their face takes you to them, ringed in their cursor's color.
+  const face = pile.getByRole("button", { name: "Go to where rahul is typing" });
+  await face.waitFor();
+  assert(/rgb/.test(await face.evaluate((el) => el.style.boxShadow)), "no ring in rahul's color");
   await owner.screenshot({ path: `${SHOTS}/200-coediting-owner.png` });
   await guest.screenshot({ path: `${SHOTS}/201-coediting-guest.png` });
 });
@@ -158,7 +165,7 @@ await step("your other device: both type at once, and your own cursor isn't a fa
   await open(phone, IDEAS, "First idea.");
   await Promise.all([typeIn(owner, 0, " From the laptop."), typeIn(phone, 1, " From the phone.")]);
   await everywhere(IDEAS, ["First idea. From the laptop.", "Second idea. From the phone."], [owner, phone], "two devices");
-  assert((await owner.getByRole("button", { name: /on this page now/ }).count()) === 0, "your other device shows as someone else");
+  assert((await owner.getByRole("group", { name: /on this page now/ }).count()) === 0, "your other device shows as someone else");
 });
 
 await step("a page edited offline on one device, and meanwhile on another, merges on reconnect", async () => {
@@ -223,6 +230,39 @@ await step("edit access taken away: their editor turns read-only", async () => {
   await guest.getByText("View only", { exact: true }).waitFor();
   be.members[0].can_edit = true;
   await until(() => editable(guest), "editable again", 15000);
+});
+
+await step("someone editing through the link shows with their photo, and their face takes you to where they're typing", async () => {
+  const ctx = await browser.newContext(opts);
+  await be.install(ctx);
+  const gina = await ctx.newPage();
+  watch("gina", gina);
+  await gina.goto(BASE + "/login", { waitUntil: "networkidle" });
+  await gina.getByRole("button", { name: "Continue with Google" }).click();
+  await sidebar(gina).waitFor();
+  await open(gina, NOTES, "Point 70.");
+  await until(() => editable(gina), "gina can edit");
+  await typeIn(gina, 69, " Owner to check.");
+  await open(owner, NOTES, "Point 1.");
+  // She's not invited: her name and photo come over the page's channel.
+  const face = owner.getByRole("group", { name: "Gina Google on this page now" }).getByRole("button", { name: "Go to where Gina Google is typing" });
+  await face.waitFor();
+  assert((await face.locator("img").getAttribute("src")) === "https://lh3.example.com/gina.png", "her photo");
+  const cursor = editorOf(owner).locator(`.bn-collaboration-cursor__base[data-person="${GOOGLE_UID}"]`);
+  await cursor.waitFor({ state: "attached" });
+  const inView = () => cursor.evaluate((el) => {
+    const r = el.getBoundingClientRect(), s = document.getElementById("page-scroll").getBoundingClientRect();
+    return r.top >= s.top && r.bottom <= s.bottom;
+  });
+  assert(!(await inView()), "her cursor was already in view");
+  // Her name shows by itself for a moment after she types; the click has to show it again.
+  await until(async () => (await cursor.getAttribute("data-active")) === null, "her name hides once she stops", 8000);
+  await face.click();
+  await until(async () => (await cursor.getAttribute("data-found")) !== null, "her name shows on her cursor");
+  await until(inView, "scrolled to where she's typing");
+  assert((await cursor.locator(".bn-collaboration-cursor__label").boundingBox()).width > 30, "her name isn't shown");
+  await owner.screenshot({ path: `${SHOTS}/202-coediting-go-to-person.png` });
+  await ctx.close();
 });
 
 await step("content saved by an older version of the app merges into the page's document", async () => {

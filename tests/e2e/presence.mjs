@@ -35,7 +35,7 @@ async function step(name, fn) {
   }
 }
 const sidebar = (pg) => pg.getByRole("navigation", { name: "Pages" });
-const faces = (pg) => pg.getByRole("button", { name: /on this page now|People who viewed this page/ });
+const faces = (pg) => pg.getByRole("group", { name: /on this page now|People who viewed this page/ });
 async function signIn(pg, email, password) {
   await pg.goto(BASE + "/login", { waitUntil: "networkidle" });
   await pg.getByLabel("Email").fill(email); await pg.getByLabel("Password").fill(password);
@@ -58,8 +58,8 @@ await step("someone invited opens it: the owner sees their face, here now, with 
   await guest.getByText("Team plan text").waitFor();
   const pile = faces(owner);
   await until(async () => (await pile.getAttribute("aria-label")) === "rahul on this page now", "owner sees the guest");
-  await pile.locator("span.group").first().hover();
-  const card = pile.locator("span.group").first().locator("[role=presentation]");
+  await pile.getByRole("button").first().hover();
+  const card = pile.getByRole("button").first().locator("[role=presentation]");
   await until(() => card.isVisible(), "hover card");
   const text = await card.innerText();
   assert(text.includes("rahul") && text.includes(GUEST_EMAIL) && text.includes("Here now"), "card: " + text);
@@ -69,7 +69,7 @@ await step("someone invited opens it: the owner sees their face, here now, with 
 await step("the person invited sees the owner here now, and no history", async () => {
   const pile = faces(guest);
   await until(async () => (await pile.getAttribute("aria-label")) === "me on this page now", "guest sees the owner");
-  await pile.click();
+  await pile.getByRole("button", { name: "me, Here now" }).click(); // not typing: their face opens the list
   await guest.getByRole("heading", { name: "Here now" }).waitFor();
   const pop = await guest.locator("body").innerText();
   assert(pop.includes("me (owner)") && pop.includes(EMAIL), "owner row: " + pop.slice(0, 300));
@@ -83,7 +83,7 @@ await step("after they leave, the owner still sees that they viewed it, faded, w
   const pile = faces(owner);
   await until(async () => (await pile.getAttribute("aria-label")) === "People who viewed this page", "guest shown as left", 12000); // by the owner's next check-in
   assert(await pile.locator(".opacity-40").count() === 1, "not faded");
-  await pile.click();
+  await pile.getByRole("button", { name: /^rahul, Viewed/ }).click();
   await owner.getByRole("heading", { name: "Viewed this page" }).waitFor();
   await owner.getByText("Only you see who viewed this page.").waitFor();
   const pop = await owner.locator("body").innerText();

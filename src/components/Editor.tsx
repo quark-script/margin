@@ -15,6 +15,7 @@ import type * as Y from "yjs";
 import { FilePlus, FileText, Link2 } from "lucide-react";
 import "@blocknote/mantine/style.css";
 import { supabase } from "../lib/supabase";
+import { renderCursor } from "../lib/cursors";
 import { FILE_TYPES, formatBytes, MAX_FILE_BYTES, resolveFileUrl, STORAGE_LIMIT_BYTES, storageUsed, uploadToStorage } from "../lib/media";
 import { LOCAL_ID, saveLocalFile } from "../lib/local";
 import type { Block } from "../lib/types";
@@ -186,6 +187,7 @@ export function Editor({
             user: collab.user,
             provider: { awareness: collab.awareness },
             showCursorLabels: "activity",
+            renderCursor,
           },
         })
       : {
