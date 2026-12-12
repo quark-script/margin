@@ -67,16 +67,19 @@ export type Viewer = {
   id: string;
   name: string | null;
   avatar: string | null;
-  /** As in the Share panel: the owner sees everyone's, people invited see the owner's. */
+  /** As in the Share panel: the owner and people with full access see the addresses of people invited, everyone sees the owner's. */
   email: string | null;
   owner: boolean;
   here: boolean;
   editing: boolean;
-  /** For the owner only. */
+  /** Signed in and not invited: came through "Anyone with the link". Shown by name and photo only. */
+  via_link?: boolean;
+  /** For the owner and people with full access. */
   last_seen_at: string | null;
   visits: number | null;
 };
-export type Presence = { owner_view: boolean; people: Viewer[] };
+/** owner_view: you own the page. sees_views: you see who opened it before (the owner, or full access). */
+export type Presence = { owner_view: boolean; sees_views?: boolean; people: Viewer[] };
 /** Check in on an open page (here false: leaving it) and see who else is here. */
 export const pagePresence = (pageId: string, here = true) =>
   rpc<Presence | null>("page_presence", { p_page_id: pageId, p_here: here });

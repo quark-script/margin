@@ -160,9 +160,15 @@ function SharedView({ pageId, layout }: { pageId: string; layout: "app" | "publi
     if (current) document.title = `${current.icon ? current.icon + " " : ""}${displayTitle(current.title)}`;
   }, [current]);
 
-  // Invited: who else is here. Through the link: one visit counted, nobody identified.
-  const presence = usePresence(current?.id ?? "", layout === "app" && tree?.via === "invite" && Boolean(session));
-  const people = useMemo(() => withLivePeople(presence.people, livePeople), [presence.people, livePeople]);
+  // Invited: who else is here. Through the link, each visit is counted on the link; signed in, you
+  // also show to the owner and people with full access, and see nobody but the others editing (if
+  // you can edit too).
+  const presence = usePresence(current?.id ?? "", layout === "app" && Boolean(tree) && Boolean(session));
+  const viewOnlyLink = tree?.via === "link" && !canEdit;
+  const people = useMemo(
+    () => (viewOnlyLink ? [] : withLivePeople(presence.people, livePeople)),
+    [viewOnlyLink, presence.people, livePeople],
+  );
   useEffect(() => {
     if (tree?.via !== "link") return;
     const key = `margin:link-visit:${tree.root_id}`;
@@ -263,7 +269,7 @@ function SharedView({ pageId, layout }: { pageId: string; layout: "app" | "publi
             right={
               <>
                 {statusEl}
-                <Facepile people={people} ownerView={presence.ownerView} />
+                <Facepile people={people} ownerView={presence.ownerView} seesViews={presence.seesViews} />
                 {tree.via === "invite" && <ShareMenu pageId={current.id} invited />}
                 {tree.via === "invite" && (
                   <InvitedActions

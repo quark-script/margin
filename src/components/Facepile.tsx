@@ -7,6 +7,8 @@ import { Popover } from "./Menu";
 const SHOWN = 3;
 
 const nameOf = (p: Face) => p.name ?? p.email ?? "Someone";
+/** Instead of an email address, for someone who came through "Anyone with the link". */
+const LINK = "Through the link";
 function status(p: Face) {
   if (p.editing) return "Editing now";
   if (p.here) return "Here now";
@@ -32,11 +34,11 @@ function Avatar({ person }: { person: Face }) {
 }
 
 /**
- * Who is on a page: people here now in full, and for the owner of a page shared by invite, who
+ * Who is on a page: people here now in full, and for its owner and people with full access, who
  * opened it before, faded. Hover a face for who it is. Someone typing has a ring in their cursor's
  * color: click them to go to where they are in the page. Click anyone else, or the count, for the list.
  */
-export function Facepile({ people, ownerView }: { people: Face[]; ownerView: boolean }) {
+export function Facepile({ people, ownerView, seesViews }: { people: Face[]; ownerView: boolean; seesViews: boolean }) {
   const pile = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   if (!people.length) return null;
@@ -66,7 +68,7 @@ export function Facepile({ people, ownerView }: { people: Face[]; ownerView: boo
           {p.owner && <span className="text-muted"> (owner)</span>}
         </span>
         <span className="block truncate text-[12px] text-muted">
-          {[p.email, status(p)].filter(Boolean).join(" · ")}
+          {[p.email ?? (p.via_link ? LINK : null), status(p)].filter(Boolean).join(" · ")}
         </span>
       </span>
     </>
@@ -102,7 +104,11 @@ export function Facepile({ people, ownerView }: { people: Face[]; ownerView: boo
           {shown.map((p) => (
             <button
               key={p.id}
-              aria-label={p.editing ? `Go to where ${nameOf(p)} is typing` : [nameOf(p), status(p)].filter(Boolean).join(", ")}
+              aria-label={
+                p.editing
+                  ? `Go to where ${nameOf(p)} is typing`
+                  : [nameOf(p), status(p), p.via_link && LINK.toLowerCase()].filter(Boolean).join(", ")
+              }
               aria-haspopup={p.editing ? undefined : "menu"}
               aria-expanded={p.editing ? undefined : open}
               onClick={() => pick(p)}
@@ -118,7 +124,7 @@ export function Facepile({ people, ownerView }: { people: Face[]; ownerView: boo
                 className="pointer-events-none absolute right-0 top-full z-50 mt-2 hidden w-max max-w-[240px] rounded-lg bg-pop px-3 py-2 text-left shadow-pop group-hover:block group-focus-visible:block"
               >
                 <span className="block truncate text-[13px] font-medium text-ink">{nameOf(p)}</span>
-                {p.email && <span className="block truncate text-[12px] text-muted">{p.email}</span>}
+                {(p.email || p.via_link) && <span className="block truncate text-[12px] text-muted">{p.email ?? LINK}</span>}
                 <span className="block text-[12px] text-muted">{status(p)}</span>
               </span>
             </button>
@@ -140,8 +146,10 @@ export function Facepile({ people, ownerView }: { people: Face[]; ownerView: boo
         <div className="py-1">
           {here.length > 0 && list("Here now", here)}
           {before.length > 0 && list("Viewed this page", before)}
-          {ownerView && before.length > 0 && (
-            <p className="px-3 pb-2 pt-1 text-[12px] text-faint">Only you see who viewed this page.</p>
+          {seesViews && (before.length > 0 || here.some((p) => p.via_link)) && (
+            <p className="px-3 pb-2 pt-1 text-[12px] text-faint">
+              Only {ownerView ? "you" : "the owner"} and people with full access see who viewed this page.
+            </p>
           )}
         </div>
       </Popover>

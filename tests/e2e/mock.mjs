@@ -195,6 +195,12 @@ export function createBackend() {
     if (!page || !uid) return false;
     return page.owner_id === uid || members.some((m) => m.email === accounts[uid] && subtree(m.page_id).includes(pageId));
   }
+  // notes.link_covers: open to anyone with the link (its own, or one on a page above it), outside the trash.
+  function linkCovers(pageId) {
+    const chain = [];
+    for (let p = db.get(pageId); p && chain.length < 200; p = p.parent_id ? db.get(p.parent_id) : null) chain.push(p);
+    return chain.length > 0 && !chain.some((p) => p.is_archived) && chain.some((p) => shares.has(p.id));
+  }
   // ---- documents: notes.page_docs / page_doc_updates and the doc_* functions ----
   const docs = new Map(); // page_id -> { page_id, owner_id, seed_hash, last_seq, mirror_seq, updated_at }
   const docUpdates = new Map(); // page_id -> [{ seq, data (base64), user_id }]
@@ -330,7 +336,9 @@ export function createBackend() {
   const rpcs = {
     page_presence: ({ p_page_id, p_here = true }) => {
       const page = db.get(p_page_id);
-      if (!cur || !page || !invitedOrOwner(p_page_id, cur)) return null;
+      if (!cur || !page) return null;
+      const invited = invitedOrOwner(p_page_id, cur), link = linkCovers(p_page_id);
+      if (!invited && !link) return null;
       const now = Date.now();
       if (!hidesViews(cur)) {
         const key = `${p_page_id}|${cur}`;
@@ -339,22 +347,26 @@ export function createBackend() {
         if (v) Object.assign(v, { visits: v.visits + (v.last_seen < now - 30 * 60000 ? 1 : 0), last_seen: now, here_until });
         else pageViews.set(key, { page_id: p_page_id, user_id: cur, last_seen: now, here_until, visits: 1 });
       }
+      if (!invited) return { owner_view: false, sees_views: false, people: [] }; // through the link: nobody
       const ownerView = page.owner_id === cur;
+      const all = ownerView || canManage(p_page_id); // the owner and people with full access
       const people = [...pageViews.values()]
-        .filter((v) => v.page_id === p_page_id && v.user_id !== cur && (v.here_until > now || (ownerView && v.user_id !== page.owner_id)) && !hidesViews(v.user_id) && invitedOrOwner(p_page_id, v.user_id))
-        .sort((a, b) => Number(b.here_until > now) - Number(a.here_until > now) || b.last_seen - a.last_seen)
-        .map((v) => {
+        .map((v) => ({ v, inv: invitedOrOwner(p_page_id, v.user_id) }))
+        .filter(({ v, inv }) => v.page_id === p_page_id && v.user_id !== cur && (v.here_until > now || all) && !hidesViews(v.user_id) && (inv || (all && link)))
+        .sort((a, b) => Number(b.v.here_until > now) - Number(a.v.here_until > now) || b.v.last_seen - a.v.last_seen)
+        .map(({ v, inv }) => {
           const l = locks.get(p_page_id);
           return {
             id: v.user_id, name: nameOf(v.user_id), avatar: metadata[v.user_id]?.avatar_url ?? null,
-            email: ownerView || v.user_id === page.owner_id ? accounts[v.user_id] : null,
+            email: (all && inv) || v.user_id === page.owner_id ? accounts[v.user_id] : null,
             owner: v.user_id === page.owner_id, here: v.here_until > now,
             editing: Boolean(l && l.uid === v.user_id && l.expires > now),
-            last_seen_at: ownerView ? new Date(v.last_seen).toISOString() : null,
-            visits: ownerView ? v.visits : null,
+            via_link: !inv,
+            last_seen_at: all ? new Date(v.last_seen).toISOString() : null,
+            visits: all ? v.visits : null,
           };
         });
-      return { owner_view: ownerView, people };
+      return { owner_view: ownerView, sees_views: all, people };
     },
     record_link_view: ({ p_page_id }) => {
       if (cur && invitedOrOwner(p_page_id, cur)) return null;

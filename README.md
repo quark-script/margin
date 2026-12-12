@@ -24,7 +24,8 @@ Live at [margin.dhanpulse.in](https://margin.dhanpulse.in). Built with React, Ty
   anyone with the link. Everyone who can edit types in the page at once and sees the others' cursors
 - **Version history**: what changed in each version, highlighted, and restore
 - **Presence**: faces, with photos, show who has a shared page open; click someone typing to go to
-  where they are. The owner also sees who viewed it
+  where they are. The owner and people with full access also see who viewed it, including people
+  signed in who came through the link
 - **Import and export**: Markdown in (an Obsidian vault as a .zip) and out, a page as PDF
 - **AI agents**: an [MCP](https://modelcontextprotocol.io) server at `/mcp` with OAuth sign-in,
   eight tools and per-account limits ([how to connect](https://margin.dhanpulse.in/agents))

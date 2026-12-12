@@ -122,7 +122,7 @@ function ViewPrivacy() {
           note ??
           (hidden
             ? "Off: you don't show up on pages people share with you, and nothing about your visits is kept."
-            : "On pages people share with you, they see when you're there, and the owner sees when you last opened them.")
+            : "On pages shared with you, people see when you're there, and the owner and anyone with full access see when you last opened them.")
         }
       >
         <button

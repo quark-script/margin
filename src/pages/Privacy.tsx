@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 
 const CONTACT = "margin@dhanpulse.in";
-const UPDATED = "29 October 2026";
+const UPDATED = "12 December 2026";
 
 /** /privacy, for everyone. Plain and specific about what Margin does with data. */
 export function Privacy() {
@@ -52,9 +52,9 @@ export function Privacy() {
               requests your apps made this minute and today (for the limits).
             </li>
             <li>
-              <b>Views of shared pages:</b> on a page shared by invitation, when each person invited (and its owner) last had
-              it open, and how many visits that was. For a page open to anyone with its link, only how many times the link was
-              opened and when last, without who opened it.
+              <b>Views of shared pages:</b> on a shared page, when each person invited (and its owner) last had it open, and how
+              many visits that was; on a page open to anyone with its link, the same for each person signed in to Margin who
+              opened it. Visitors who aren't signed in are only counted: how many times the link was opened and when last.
             </li>
             <li>
               <b>Visit counts:</b> Margin counts visits with Vercel Web Analytics: which kind of screen was opened (such as
@@ -86,10 +86,11 @@ export function Privacy() {
             way the sub-pages inside it are included. You can change or remove sharing at any time from the page's Share menu.
           </p>
           <p className="mt-2">
-            On a page shared by invitation, everyone who can open it sees who else has it open right now, and its owner also
-            sees who opened it before and when. To stay out of this on pages shared with you, turn off Show when I view shared
-            pages in Settings: you no longer show up, and the record of pages you opened is deleted. People who open a page
-            through its link are only counted, never named.
+            On a shared page, its owner and people with full access see who has it open right now, and who opened it before
+            and when. That includes people signed in to Margin who open it through its link, shown by name and photo, never
+            email. Everyone invited also sees which other invited people have it open right now. To stay out of this on pages
+            shared with you, turn off Show when I view shared pages in Settings: you no longer show up, and the record of pages
+            you opened is deleted. People who open a page through its link without signing in are only counted, never named.
           </p>
         </Section>
 

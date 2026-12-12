@@ -15,7 +15,7 @@ import { PageMenu } from "../components/PageTree";
 import { TopBar } from "../components/TopBar";
 import { EditorBoundary } from "../components/EditorBoundary";
 import { ShareMenu } from "../components/ShareMenu";
-import { invitesCovering, useShares } from "../store/shares";
+import { invitesCovering, shareCovering, useShares } from "../store/shares";
 import { supabase } from "../lib/supabase";
 import { SharedPage } from "./SharedView";
 import { usePresence } from "../lib/usePresence";
@@ -72,10 +72,12 @@ export function PageView() {
   );
   const livePeople = useLivePeople(live.view?.awareness ?? null, session?.user.id ?? null);
 
-  // Shared by invite: who else is here, and who opened it before.
+  // Shared by invite or by link: who else is here, and who opened it before.
   const pages = usePages((s) => s.pages);
   const members = useShares((s) => s.members);
-  const presence = usePresence(pageId, !local && !trashed && Boolean(page) && Boolean(invitesCovering(pages, members, pageId)));
+  const links = useShares((s) => s.shares);
+  const shared = Boolean(invitesCovering(pages, members, pageId) || shareCovering(pages, links, pageId));
+  const presence = usePresence(pageId, !local && !trashed && Boolean(page) && shared);
   const people = useMemo(() => withLivePeople(presence.people, livePeople), [presence.people, livePeople]);
 
   const onChange = useCallback(
@@ -100,7 +102,7 @@ export function PageView() {
         crumbs={[...ancestors, page].map((p) => ({ id: p.id, icon: p.icon, title: displayTitle(p.title) }))}
         right={
           <>
-            <Facepile people={people} ownerView={presence.ownerView} />
+            <Facepile people={people} ownerView={presence.ownerView} seesViews={presence.seesViews} />
             {!trashed && !local && <ShareMenu pageId={page.id} />}
             {!trashed && (
               <IconButton

@@ -5,12 +5,14 @@ import { leavePageOnExit, pagePresence, type Viewer } from "./share";
 const CHECK_IN_MS = 10_000; // the server counts you as here for 25 seconds after a check-in
 
 /**
- * Who else has a page shared by invite open: checked in every few seconds while this tab shows
- * it, checked out when it's hidden or left. Its owner also gets who opened it before.
+ * Who else has a shared page open: checked in every few seconds while this tab shows it, checked
+ * out when it's hidden or left. Its owner and people with full access also get who opened it
+ * before. Through the link, you're checked in but see nobody.
  */
 export function usePresence(pageId: string, enabled: boolean) {
   const [people, setPeople] = useState<Viewer[]>([]);
   const [ownerView, setOwnerView] = useState(false);
+  const [seesViews, setSeesViews] = useState(false);
 
   useEffect(() => {
     setPeople([]);
@@ -23,6 +25,7 @@ export function usePresence(pageId: string, enabled: boolean) {
           if (!alive) return;
           setPeople(p?.people ?? []);
           setOwnerView(Boolean(p?.owner_view));
+          setSeesViews(Boolean(p?.sees_views ?? p?.owner_view));
         })
         .catch(() => {});
     const start = () => {
@@ -52,5 +55,5 @@ export function usePresence(pageId: string, enabled: boolean) {
     };
   }, [pageId, enabled]);
 
-  return { people, ownerView };
+  return { people, ownerView, seesViews };
 }
