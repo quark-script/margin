@@ -70,7 +70,8 @@ type State = {
   restorePage: (id: string) => void;
   deleteForever: (id: string) => void;
   emptyTrash: () => void;
-  movePage: (id: string, newParentId: string | null) => void;
+  /** Put a page inside another, or at the top level: at `index` among the pages there, or last. */
+  movePage: (id: string, newParentId: string | null, index?: number) => void;
 };
 
 const keys = (uid: string) => ({
@@ -777,12 +778,25 @@ export const usePages = create<State>((set, get) => {
         .forEach((p) => get().pages[p.id] && get().deleteForever(p.id));
     },
 
-    movePage(id, newParentId) {
+    movePage(id, newParentId, index) {
       const { pages } = get();
-      if (newParentId === id) return;
+      const page = pages[id];
+      if (!page || newParentId === id) return;
       if (newParentId && descendantsOf(pages, id).includes(newParentId)) return; // no cycles
-      const siblings = Object.values(pages).filter((p) => p.parent_id === newParentId && p.id !== id);
-      const position = siblings.length ? Math.max(...siblings.map((p) => p.position)) + 1 : 0;
+      const siblings = childrenOf(pages, newParentId).filter((p) => p.id !== id);
+      const at = Math.min(index ?? siblings.length, siblings.length);
+      if (page.parent_id === newParentId && childrenOf(pages, newParentId).indexOf(page) === at) return; // already there
+      const prev = siblings[at - 1]?.position;
+      const next = siblings[at]?.position;
+      let position = prev === undefined ? (next === undefined ? 0 : next - 1) : next === undefined ? prev + 1 : (prev + next) / 2;
+      if (prev !== undefined && next !== undefined && !(prev < position && position < next)) {
+        // No room between its neighbours (they share a position): number the pages there again.
+        const order = [...siblings.slice(0, at), page, ...siblings.slice(at)];
+        order.forEach((p, i) => {
+          if (p.id !== id && p.position !== i) get().updatePage(p.id, { position: i });
+        });
+        position = at;
+      }
       // Moved out of a shared page with "Sync all pages" off: the server must hear it, or it stays
       // shared there.
       if (!get().syncOn && sharedWithOthers(pages, id)) forced.add(id);

@@ -15,7 +15,8 @@ Live at [margin.dhanpulse.in](https://margin.dhanpulse.in). Built with React, Ty
 
 ## Features
 
-- **Pages**: nested pages, favorites, trash, `[[` links with backlinks, daily notes, search
+- **Pages**: nested pages you drag around the sidebar to reorder or nest, templates, favorites,
+  trash, `[[` links with backlinks, daily notes, search
 - **Editor**: blocks, to-dos, tables, code, images and PDFs (10 MB each, 100 MB per account)
 - **Offline first**: everything is saved on the device first and syncs in the background, live
   across devices, and edits made offline merge. Without an account nothing leaves the browser.

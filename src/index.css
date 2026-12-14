@@ -105,6 +105,13 @@ button {
 
 }
 
+/* A page being dragged in the sidebar (src/components/TreeDrag.tsx) */
+.tree-dragging,
+.tree-dragging * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+
 /* ---------- BlockNote: blend the editor into the page ---------- */
 .bn-container.bn-container[data-color-scheme],
 .bn-container.bn-container[data-color-scheme="dark"],

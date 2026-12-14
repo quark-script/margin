@@ -24,12 +24,17 @@ import { displayTitle } from "../lib/text";
 import { saveAsTemplate } from "../lib/templates";
 import { useShares } from "../store/shares";
 import { IconButton, MenuDivider, MenuItem, Popover } from "./Menu";
+import { DropLine, startTreeDrag, TreeDragPreview, TreeDropEnd, useTreeDrag } from "./TreeDrag";
+
+/** Where a row's own text starts, at each depth: after its indent and the expand button. */
+const indent = (depth: number) => 4 + depth * 14;
+const textAt = (depth: number) => indent(depth) + 24;
 
 export function PageTree({ parentId, depth = 0 }: { parentId: string | null; depth?: number }) {
   const ids = usePages(useShallow((s) => childrenOf(s.pages, parentId).map((p) => p.id)));
   if (!ids.length && depth > 0) {
     return (
-      <div className="py-1 text-[13px] text-faint" style={{ paddingLeft: 30 + depth * 14 }}>
+      <div className="py-1 text-[13px] text-faint" style={{ paddingLeft: textAt(depth) + 2 }}>
         No pages inside
       </div>
     );
@@ -39,6 +44,12 @@ export function PageTree({ parentId, depth = 0 }: { parentId: string | null; dep
       {ids.map((id) => (
         <TreeItem key={id} id={id} depth={depth} />
       ))}
+      {parentId === null && (
+        <>
+          <TreeDropEnd indent={textAt(0)} />
+          <TreeDragPreview />
+        </>
+      )}
     </>
   );
 }
@@ -52,6 +63,8 @@ const TreeItem = memo(function TreeItem({ id, depth }: { id: string; depth: numb
   const setSidebarOpen = useUi((s) => s.setSidebarOpen);
   const linkShared = useShares((s) => Boolean(s.shares[id]));
   const invited = useShares((s) => Boolean(s.members[id]?.length));
+  const drop = useTreeDrag((s) => (s.drop?.id === id ? s.drop.zone : null));
+  const dragged = useTreeDrag((s) => s.dragging === id);
 
   if (!page) return null;
 
@@ -65,9 +78,17 @@ const TreeItem = memo(function TreeItem({ id, depth }: { id: string; depth: numb
   return (
     <div>
       <div
-        className="group relative flex h-[30px] items-center [@media(pointer:coarse)]:h-9 rounded-md pr-1 text-[14px] text-ink/80 hover:bg-hover has-[a[aria-current=page]]:bg-press has-[a[aria-current=page]]:font-medium has-[a[aria-current=page]]:text-ink"
-        style={{ paddingLeft: 4 + depth * 14 }}
+        data-tree-id={id}
+        onPointerDown={(e) => startTreeDrag(e, id)}
+        onContextMenu={(e) => useTreeDrag.getState().dragging && e.preventDefault()}
+        className={`group relative flex h-[30px] select-none items-center [-webkit-touch-callout:none] [@media(pointer:coarse)]:h-9 rounded-md pr-1 text-[14px] text-ink/80 hover:bg-hover has-[a[aria-current=page]]:bg-press has-[a[aria-current=page]]:font-medium has-[a[aria-current=page]]:text-ink ${
+          drop === "inside" ? "bg-accent-soft!" : ""
+        } ${dragged ? "opacity-40" : ""}`}
+        style={{ paddingLeft: indent(depth) }}
       >
+        {drop && drop !== "inside" && (
+          <DropLine edge={drop === "before" ? "top" : "bottom"} indent={textAt(drop === "first" ? depth + 1 : depth)} />
+        )}
         <button
           aria-label={open ? "Collapse" : "Expand"}
           onClick={() => setOpen(!open)}
@@ -77,6 +98,7 @@ const TreeItem = memo(function TreeItem({ id, depth }: { id: string; depth: numb
         </button>
         <NavLink
           to={`/p/${id}`}
+          draggable={false}
           onClick={() => setSidebarOpen(false)}
           className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch pr-1 outline-offset-[-2px]"
         >
@@ -94,7 +116,7 @@ const TreeItem = memo(function TreeItem({ id, depth }: { id: string; depth: numb
             </span>
           )}
         </NavLink>
-        <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100">
+        <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100 [.tree-dragging_&]:opacity-0!">
           <PageMenu id={id} />
           <IconButton label="Add a page inside" onClick={addChild} className="h-6 w-6">
             <Plus size={15} />
