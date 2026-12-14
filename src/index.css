@@ -469,6 +469,17 @@ button {
   text-decoration: line-through;
 }
 
+/* Links to the web. The base styles reset every link to plain text, so these need their own. */
+.bn-inline-content a:not(.page-link) {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  text-underline-offset: 3px;
+}
+.bn-inline-content a:not(.page-link):hover {
+  text-decoration-color: var(--accent);
+}
+
 .page-title {
   font-size: 40px;
   line-height: 1.15;

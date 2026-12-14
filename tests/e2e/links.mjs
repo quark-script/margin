@@ -150,6 +150,24 @@ await step("Today creates 'Daily notes' > YYYY-MM-DD, and reuses it", async () =
   await page.getByRole("navigation", { name: "Breadcrumb" }).getByText("Daily notes").waitFor();
 });
 
+await step("a web address typed in a page becomes a link that stands out from the text", async () => {
+  await editor().click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type("Docs at https://example.com/docs and more.");
+  const a = editor().locator("a", { hasText: "https://example.com/docs" });
+  await a.waitFor();
+  const look = await a.evaluate((el) => {
+    const probe = Object.assign(document.createElement("span"), { style: "color: var(--accent)" });
+    document.body.append(probe);
+    const accent = getComputedStyle(probe).color;
+    probe.remove();
+    const cs = getComputedStyle(el);
+    return { color: cs.color, line: cs.textDecorationLine, accent, text: getComputedStyle(el.closest(".bn-inline-content")).color };
+  });
+  assert(look.color === look.accent && look.color !== look.text && look.line === "underline", "looks like: " + JSON.stringify(look));
+  await shot("13-web-link");
+});
+
 async function shot(n) { await page.screenshot({ path: `${SHOTS}/${n}.png` }); }
 await browser.close();
 const w = Math.max(...results.map((r) => r[1].length));
