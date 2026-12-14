@@ -39,6 +39,8 @@ export function PageView() {
   const editorRef = useRef<BlockNoteEditor | null>(null);
   // Enter in the title before the lazy editor has loaded: focus the body once it's ready.
   const focusBodyWhenReady = useRef(false);
+  // The page not on this device that's open here (see below).
+  const [otherOpen, setOtherOpen] = useState<string | null>(null);
 
   const focusBody = (ed: BlockNoteEditor) => {
     const first = ed.document[0];
@@ -89,9 +91,12 @@ export function PageView() {
   if (!loaded) return <PageSkeleton />;
 
   // Not on this device: one of ours that it doesn't sync, or someone else's shared with us (an
-  // invite, or anyone with the link).
+  // invite, or anyone with the link). Once open, it stays open while this device syncs (every 30
+  // seconds while edits wait, and on coming back to the tab): closing it would throw whoever is
+  // typing in it back to the top, without their cursor.
   if (!page) {
-    if (status === "syncing") return <PageSkeleton />;
+    if (status === "syncing" && otherOpen !== pageId) return <PageSkeleton />;
+    if (otherOpen !== pageId) setOtherOpen(pageId);
     if (!syncOn && !local) return <NotSyncedHere pageId={pageId} />;
     return <SharedPage pageId={pageId} />;
   }

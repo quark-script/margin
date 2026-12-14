@@ -265,6 +265,33 @@ await step("someone editing through the link shows with their photo, and their f
   await ctx.close();
 });
 
+await step("on someone else's page, your own pages syncing leaves you where you were typing", async () => {
+  await open(guest, NOTES, "Point 60.");
+  await until(() => editable(guest), "rahul can edit");
+  await typeIn(guest, 59, " Rahul here.");
+  const scrolled = () => guest.evaluate(() => document.querySelector("article").parentElement.scrollTop);
+  const before = await scrolled();
+  assert(before > 1000, "not scrolled down to where he's typing: " + before);
+  await guest.evaluate(() => {
+    window.__closed = false;
+    const check = () => (document.querySelector("article .bn-editor") ? requestAnimationFrame(check) : (window.__closed = true));
+    check();
+  });
+  let pulls = 0;
+  const count = (r) => r.url().startsWith(`${SUPA}/rest/v1/pages?`) && pulls++;
+  guest.on("request", count);
+  // Coming back to the tab syncs this device's own pages, as every 30 seconds does while edits wait.
+  await guest.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await until(() => pulls > 0, "a sync ran");
+  await new Promise((r) => setTimeout(r, 1500));
+  guest.off("request", count);
+  assert(!(await guest.evaluate(() => window.__closed)), "the page closed while his device synced");
+  const after = await scrolled();
+  assert(Math.abs(after - before) < 50, `scrolled from ${before} to ${after}`);
+  await guest.keyboard.type(" Still here.", { delay: 12 });
+  await until(() => stored(NOTES)[59] === "Point 60. Rahul here. Still here.", () => `his typing went on where it was: ${JSON.stringify(stored(NOTES)[59])}`);
+});
+
 await step("content saved by an older version of the app merges into the page's document", async () => {
   // The laptop edits the page through its document...
   await open(owner, READING, "Dune.");
