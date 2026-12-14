@@ -44,6 +44,8 @@ await step("sign in", async () => {
 await step("a blank page offers the built-in templates; there's no Templates section yet", async () => {
   await newPage();
   for (const name of ["Meeting notes", "Project brief", "Weekly plan", "Daily journal"]) await start().getByRole("button", { name }).waitFor();
+  const left = async (l) => (await l.boundingBox()).x;
+  assert(Math.abs((await left(start().getByText("Start from a template"))) - (await left(page.getByLabel("Page title")))) < 1, "the choices don't line up with the title");
   assert((await templatesSection().count()) === 0, "empty Templates section shown");
   await page.screenshot({ path: `${SHOTS}/templates-01-start.png` });
 });
@@ -111,6 +113,9 @@ await step("your template is offered first and fills in the new page's title and
   await page.getByLabel("Page title").fill("Monday sync");
   const first = start().getByRole("button").first();
   assert((await first.innerText()).includes("Standup"), "your template isn't first");
+  await start().getByRole("button", { name: "All templates" }).click();
+  await page.getByRole("menuitem", { name: "Daily journal" }).waitFor();
+  await page.keyboard.press("Escape");
   const date = await today();
   await first.click();
   await editor().getByText(`Notes for Monday sync on ${date}`).waitFor();

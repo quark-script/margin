@@ -5,12 +5,16 @@ import type { BlockNoteEditor } from "@blocknote/core";
 import { usePages } from "../store/pages";
 import { applyTemplate, fromPage, STARTERS, templatesOf, type TemplateSource } from "../lib/templates";
 import { displayTitle } from "../lib/text";
-import { MenuItem, Popover } from "./Menu";
+import { MenuDivider, MenuItem, Popover } from "./Menu";
 
-const SHOWN = 3;
+/** Choices listed under the page; the rest are under "All templates". */
+const SHOWN = 4;
+
+const row =
+  "-mx-2 flex h-8 items-center gap-2.5 rounded-md px-2 text-[14px] hover:bg-hover hover:text-ink [@media(pointer:coarse)]:h-10";
 
 /**
- * Under a blank page: start it from one of your templates (the latest few) or a built-in one.
+ * Under a blank page: start it from one of your templates (latest first) or a built-in one.
  * Disappears once the page has content.
  */
 export function TemplateStart({ pageId, editor }: { pageId: string; editor: BlockNoteEditor<any, any, any> | null }) {
@@ -26,41 +30,50 @@ export function TemplateStart({ pageId, editor }: { pageId: string; editor: Bloc
     applyTemplate(pageId, t, editor);
     editor?.focus();
   };
-  const shown = [...mine.slice(0, SHOWN), ...STARTERS];
+  const all = [...mine, ...STARTERS];
+  const item = (t: TemplateSource) => (
+    <MenuItem key={t.key} icon={t.icon || <FileText size={15} />} onClick={() => use(t)}>
+      {displayTitle(t.name)}
+    </MenuItem>
+  );
 
   return (
-    <section aria-label="Start from a template" className="mt-6 sm:px-[54px]">
-      <div className="mb-2 text-[13px] text-muted">Start from a template</div>
-      <div className="flex flex-wrap gap-1.5">
-        {shown.map((t) => (
-          <button
-            key={t.key}
-            onClick={() => use(t)}
-            className="flex h-8 max-w-[240px] items-center gap-1.5 rounded-md border border-line px-2.5 text-[13px] text-ink/80 hover:bg-hover hover:text-ink"
-          >
-            <span className="flex w-4 justify-center leading-none">{t.icon || <FileText size={14} className="text-faint" />}</span>
-            <span className="truncate">{displayTitle(t.name)}</span>
-          </button>
+    <section aria-label="Start from a template" className="mt-8">
+      <h2 className="mb-1 text-[13px] text-faint">Start from a template</h2>
+      <ul>
+        {all.slice(0, SHOWN).map((t) => (
+          <li key={t.key}>
+            <button onClick={() => use(t)} className={`${row} max-w-full text-muted`}>
+              <Icon t={t} />
+              <span className="truncate">{displayTitle(t.name)}</span>
+            </button>
+          </li>
         ))}
-        {mine.length > SHOWN && (
-          <button
-            ref={more}
-            onClick={() => setOpen((v) => !v)}
-            className="flex h-8 items-center gap-1 rounded-md px-2 text-[13px] text-muted hover:bg-hover hover:text-ink"
-          >
-            All templates <ChevronDown size={14} />
-          </button>
+        {all.length > SHOWN && (
+          <li>
+            <button ref={more} onClick={() => setOpen((v) => !v)} aria-expanded={open} className={`${row} text-faint`}>
+              <span className="w-5" />
+              All templates
+              <ChevronDown size={14} />
+            </button>
+          </li>
         )}
-      </div>
+      </ul>
       <Popover anchor={more.current} open={open} onClose={close} width={260}>
         <div className="max-h-[320px] overflow-y-auto">
-          {mine.map((t) => (
-            <MenuItem key={t.key} icon={<span className="flex w-4 justify-center">{t.icon || <FileText size={15} />}</span>} onClick={() => use(t)}>
-              {displayTitle(t.name)}
-            </MenuItem>
-          ))}
+          {mine.map(item)}
+          <MenuDivider />
+          {STARTERS.map(item)}
         </div>
       </Popover>
     </section>
+  );
+}
+
+function Icon({ t }: { t: TemplateSource }) {
+  return (
+    <span className="flex w-5 shrink-0 justify-center text-[15px] leading-none">
+      {t.icon || <FileText size={16} className="text-faint" strokeWidth={1.75} />}
+    </span>
   );
 }
