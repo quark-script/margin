@@ -67,10 +67,11 @@ export async function fromMarkdown(md: string, pages: Map<string, TreePage>, tra
   );
   const parsed = (await editor().tryParseMarkdownToBlocks(prepared)) as unknown as Block[];
 
-  // By title: the page edited most recently wins when titles repeat.
+  // By title: the page edited most recently wins when titles repeat. Templates share their
+  // page's title, so they never do.
   const byTitle = new Map<string, TreePage>();
   for (const p of pages.values()) {
-    if (trashed(p.id)) continue;
+    if (p.is_template || trashed(p.id)) continue;
     const key = displayTitle(p.title).toLowerCase();
     const seen = byTitle.get(key);
     if (!seen || p.updated_at > seen.updated_at) byTitle.set(key, p);

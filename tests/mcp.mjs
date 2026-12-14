@@ -49,7 +49,7 @@ let beforePush = null; // runs once, between the server reading a document and s
 const b64 = (bytes) => Buffer.from(bytes).toString("base64");
 const lastSeq = (d) => d.updates.at(-1)?.seq ?? 0;
 const tick = (() => { let t = Date.parse("2026-10-29T10:00:00Z"); return () => new Date((t += 1000)).toISOString(); })();
-function add(id, title, extra = {}) { const ts = tick(); pages.set(id, { id, parent_id: null, title, icon: null, position: 0, is_archived: false, created_at: ts, updated_at: ts, content: [], ...extra }); }
+function add(id, title, extra = {}) { const ts = tick(); pages.set(id, { id, parent_id: null, title, icon: null, position: 0, is_archived: false, is_template: false, created_at: ts, updated_at: ts, content: [], ...extra }); }
 const P = (n) => `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, "0")}`;
 add(P(1), "Projects", { icon: "📁", position: 0 });
 add(P(2), "Launch plan", { parent_id: P(1), position: 0, content: [
@@ -326,6 +326,28 @@ await step("daily_note: missing day says so; adding creates Daily notes and the 
   const read = await call("daily_note", { date: "2026-10-29" });
   assert(read.text.includes("Called the bank.") && read.text.includes("Paid rent.") && read.text.includes("Location: Daily notes › 2026-10-29"), read.text);
   assert([...pages.values()].filter((p) => p.title === "Daily notes").length === 1, "one Daily notes page");
+});
+
+await step("templates stay out of agents' way: not listed or searched, never a [[link]] by title, no pages inside", async () => {
+  // Saving a page as a template copies it under the same title, and the copy is newer.
+  add(P(20), "Budget", { is_template: true, content: [{ id: "t1", type: "paragraph", content: [{ type: "text", text: "Budget for {{title}}", styles: {} }] }] });
+  add(P(21), "Daily notes", { is_template: true, created_at: "2026-01-01T00:00:00.000Z" });
+  const made = await call("create_page", { title: "Costs", content: "See [[Budget]]." });
+  const costs = pages.get(made.text.match(/Page id: (\S+)/)[1]);
+  const link = costs.content[0].content.find((n) => n.type === "pageLink");
+  assert(link?.props.pageId === P(3), "[[Budget]] links to " + link?.props.pageId);
+  for (const [tool, args] of [["list_pages", {}], ["recent_pages", {}], ["search_pages", { query: "Budget" }]]) {
+    const r = await call(tool, args);
+    assert(!r.text.includes(P(20)) && !r.text.includes(P(21)), `${tool} shows a template: ${r.text}`);
+  }
+  const inside = await call("create_page", { title: "Nope", parent: P(20) });
+  assert(inside.error && inside.text.includes("is a template"), inside.text);
+  await call("daily_note", { date: "2026-11-02", append: "Gym." });
+  const day = [...pages.values()].find((p) => p.title === "2026-11-02");
+  assert(day && !pages.get(day.parent_id).is_template, "the day went into the template");
+  // Named by its id or link, it's there to read.
+  const read = await call("read_page", { page: P(20) });
+  assert(!read.error && read.text.includes("Title: Budget"), read.text);
 });
 
 await client.close();

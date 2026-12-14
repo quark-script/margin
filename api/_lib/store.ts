@@ -9,6 +9,8 @@ export type TreePage = {
   icon: string | null;
   position: number;
   is_archived: boolean;
+  /** A template: new pages start from it in Margin. It isn't part of the page tree. */
+  is_template: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -60,7 +62,7 @@ export interface Store {
   fileLink(path: string): Promise<string | null>;
 }
 
-const TREE_COLUMNS = "id,parent_id,title,icon,position,is_archived,created_at,updated_at";
+const TREE_COLUMNS = "id,parent_id,title,icon,position,is_archived,is_template,created_at,updated_at";
 
 /** The Store over Supabase, as the caller: `db` sends their access token, so RLS applies. */
 export function supabaseStore(db: SupabaseClient<any, "public", "notes">, userId: string): Store {

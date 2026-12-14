@@ -1,6 +1,7 @@
 import { memo, useCallback, useRef, useState } from "react";
 import { NavLink, useNavigate, useParams } from "react-router-dom";
 import {
+  LayoutTemplate,
   ChevronRight,
   ClipboardCopy,
   Copy,
@@ -20,6 +21,7 @@ import { useShallow } from "zustand/react/shallow";
 import { childrenOf, sharedWithOthers, useIsLocal, usePages } from "../store/pages";
 import { useUi } from "../store/ui";
 import { displayTitle } from "../lib/text";
+import { saveAsTemplate } from "../lib/templates";
 import { useShares } from "../store/shares";
 import { IconButton, MenuDivider, MenuItem, Popover } from "./Menu";
 
@@ -128,6 +130,7 @@ export function PageMenu({ id, align = "start" }: { id: string; align?: "start" 
       content: page.content,
       search_text: page.search_text,
       position: page.position + 0.5,
+      is_template: page.is_template ?? false,
     });
     navigate(`/p/${newId}`);
   };
@@ -138,18 +141,32 @@ export function PageMenu({ id, align = "start" }: { id: string; align?: "start" 
         <MoreHorizontal size={15} />
       </IconButton>
       <Popover anchor={btn.current} open={open} onClose={close} align={align}>
-        <MenuItem
-          icon={page.is_favorite ? <StarOff size={15} /> : <Star size={15} />}
-          onClick={act(() => usePages.getState().updatePage(id, { is_favorite: !page.is_favorite }))}
-        >
-          {page.is_favorite ? "Remove from favorites" : "Add to favorites"}
-        </MenuItem>
+        {!page.is_template && (
+          <MenuItem
+            icon={page.is_favorite ? <StarOff size={15} /> : <Star size={15} />}
+            onClick={act(() => usePages.getState().updatePage(id, { is_favorite: !page.is_favorite }))}
+          >
+            {page.is_favorite ? "Remove from favorites" : "Add to favorites"}
+          </MenuItem>
+        )}
         <MenuItem icon={<Copy size={15} />} onClick={act(duplicate)}>
           Duplicate
         </MenuItem>
-        <MenuItem icon={<CornerUpRight size={15} />} onClick={act(() => useUi.getState().setMoveId(id))}>
-          Move to
-        </MenuItem>
+        {!page.is_template && (
+          <MenuItem icon={<CornerUpRight size={15} />} onClick={act(() => useUi.getState().setMoveId(id))}>
+            Move to
+          </MenuItem>
+        )}
+        {!page.is_template && (
+          <MenuItem
+            icon={<LayoutTemplate size={15} />}
+            onClick={act(() => {
+              if (saveAsTemplate(id)) useUi.getState().notify("Saved as a template. Find it under Templates in the sidebar.");
+            })}
+          >
+            Save as template
+          </MenuItem>
+        )}
         {/* History lives on the server: only for pages that sync. */}
         {!local && (syncOn || sharedWithOthers(usePages.getState().pages, id)) && (
           <MenuItem icon={<History size={15} />} onClick={act(() => useUi.getState().setHistory({ pageId: id }))}>

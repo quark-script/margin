@@ -36,7 +36,7 @@ export type LinkCandidate = { id: string; title: string; icon: string | null; up
 
 function ownPages(): LinkCandidate[] {
   const { pages } = usePages.getState();
-  return Object.values(pages).filter((p) => !isTrashed(pages, p.id));
+  return Object.values(pages).filter((p) => !p.is_template && !isTrashed(pages, p.id));
 }
 
 /**

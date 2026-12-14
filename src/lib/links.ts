@@ -30,6 +30,6 @@ export function linkedPageIds(content: Block[]): Set<string> {
 /** Pages whose content links to `id`, most recently edited first. */
 export function backlinksTo(pages: Record<string, Page>, id: string): Page[] {
   return Object.values(pages)
-    .filter((p) => p.id !== id && linkedPageIds(p.content).has(id))
+    .filter((p) => p.id !== id && !p.is_template && linkedPageIds(p.content).has(id))
     .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
 }

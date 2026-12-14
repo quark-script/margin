@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { FileText, Plus, RotateCcw, Smile, Star, Trash2 } from "lucide-react";
+import { FileText, LayoutTemplate, Plus, RotateCcw, Smile, Star, Trash2 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { BlockNoteEditor } from "@blocknote/core";
 import { ancestorsOf, childrenOf, isTrashed, useIsLocal, usePages } from "../store/pages";
@@ -22,6 +22,7 @@ import { usePresence } from "../lib/usePresence";
 import { collabUser, useLiveDoc, useLivePeople, withLivePeople } from "../lib/useLiveDoc";
 import type { Block } from "../lib/types";
 import { Facepile } from "../components/Facepile";
+import { TemplateStart } from "../components/TemplateStart";
 
 const Editor = lazy(() => import("../components/Editor").then((m) => ({ default: m.Editor })));
 
@@ -37,6 +38,9 @@ export function PageView() {
   const isDark = useTheme((s) => s.isDark);
   const expandMany = useUi((s) => s.expandMany);
   const editorRef = useRef<BlockNoteEditor | null>(null);
+  // The editor once it's ready, and for which page: "Start from a template" puts content into it.
+  const [ready, setReady] = useState<{ key: string; editor: BlockNoteEditor } | null>(null);
+  const hasKids = usePages((s) => childrenOf(s.pages, pageId).length > 0);
   // Enter in the title before the lazy editor has loaded: focus the body once it's ready.
   const focusBodyWhenReady = useRef(false);
   // The page not on this device that's open here (see below).
@@ -101,6 +105,9 @@ export function PageView() {
     return <SharedPage pageId={pageId} />;
   }
 
+  const editable = !trashed && (local || Boolean(live.view?.canEdit));
+  const editorKey = `${page.id}:${live.view?.version ?? 0}`;
+
   return (
     <div className="flex h-full flex-col">
       <TopBar
@@ -108,8 +115,8 @@ export function PageView() {
         right={
           <>
             <Facepile people={people} ownerView={presence.ownerView} seesViews={presence.seesViews} />
-            {!trashed && !local && <ShareMenu pageId={page.id} />}
-            {!trashed && (
+            {!trashed && !local && !page.is_template && <ShareMenu pageId={page.id} />}
+            {!trashed && !page.is_template && (
               <IconButton
                 label={page.is_favorite ? "Remove from favorites" : "Add to favorites"}
                 onClick={() => usePages.getState().updatePage(page.id, { is_favorite: !page.is_favorite })}
@@ -127,6 +134,7 @@ export function PageView() {
       />
 
       {trashed && <TrashedBanner pageId={page.id} archivedSelf={page.is_archived} />}
+      {!trashed && page.is_template && <TemplateBanner />}
 
       <div className="min-h-0 flex-1 overflow-y-auto" id="page-scroll">
         <article className="mx-auto w-full max-w-[760px] px-5 pb-[40vh] pt-10 sm:px-14 sm:pt-16">
@@ -157,10 +165,11 @@ export function PageView() {
                     initialContent={page.content}
                     collab={collab}
                     isDark={isDark}
-                    editable={!trashed && (local || Boolean(live.view?.canEdit))}
+                    editable={editable}
                     onChange={onChange}
                     onReady={(ed) => {
                       editorRef.current = ed;
+                      setReady({ key: editorKey, editor: ed });
                       if (focusBodyWhenReady.current) {
                         focusBodyWhenReady.current = false;
                         focusBody(ed);
@@ -171,10 +180,25 @@ export function PageView() {
               </EditorBoundary>
             )}
           </div>
-          {!trashed && <SubPages pageId={page.id} />}
-          <Backlinks pageId={page.id} />
+          {editable && !page.is_template && !hasKids && ready?.key === editorKey && isBlank(page.content) && (
+            <TemplateStart pageId={page.id} editor={ready.editor} />
+          )}
+          {!trashed && !page.is_template && <SubPages pageId={page.id} />}
+          {!page.is_template && <Backlinks pageId={page.id} />}
         </article>
       </div>
+    </div>
+  );
+}
+
+function TemplateBanner() {
+  return (
+    <div role="note" className="flex items-start gap-2 border-b border-line bg-side px-5 py-2 text-[13px] text-muted sm:px-14">
+      <LayoutTemplate size={15} className="mt-0.5 shrink-0" />
+      <span>
+        This is a template. Blank pages can start from it, with {"{{today}}"} and {"{{title}}"} filled in with the date and
+        the new page's title.
+      </span>
     </div>
   );
 }

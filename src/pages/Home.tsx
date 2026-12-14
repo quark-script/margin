@@ -30,7 +30,7 @@ export function Home() {
   const recent = useMemo(
     () =>
       Object.values(pages)
-        .filter((p) => !isTrashed(pages, p.id))
+        .filter((p) => !p.is_template && !isTrashed(pages, p.id))
         .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
         .slice(0, 12),
     [pages],

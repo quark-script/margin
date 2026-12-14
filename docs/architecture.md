@@ -42,6 +42,16 @@ The whole database is in [`supabase/schema.sql`](../supabase/schema.sql).
 - Invitees see images through storage policies; link visitors through the `share-file` edge
   function.
 
+## Templates
+
+A template is a top-level page with `is_template` set ([`src/lib/templates.ts`](../src/lib/templates.ts)).
+It syncs like any page but stays out of the page tree, favorites, links and Move, and can't be
+shared. **Save as template** keeps a copy of a page as one. A blank page offers your latest
+templates and a few built-in ones, which live in the app, not in anyone's account. Using one copies
+its icon, title and content into the page, through the page's editor, with `{{today}}` and
+`{{title}}` filled in. **Export all pages** puts templates in a `Templates/` folder. Agents don't
+come across them: the connector leaves them out of lists, search and `[[links]]`.
+
 ## Version history
 
 A trigger on `notes.pages` (`record_version`) writes every change into the page's open version,

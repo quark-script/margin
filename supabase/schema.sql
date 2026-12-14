@@ -28,6 +28,8 @@ create table notes.pages (
   position double precision not null default 0,
   is_favorite boolean not null default false,
   is_archived boolean not null default false,
+  -- A template: a page that new pages can start from. Kept apart from the page tree.
+  is_template boolean not null default false,
   archived_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),

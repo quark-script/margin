@@ -163,7 +163,7 @@ export function MovePicker() {
     }
     const query = q.trim().toLowerCase();
     return Object.values(pages)
-      .filter((p) => !blocked.has(p.id) && !isTrashed(pages, p.id))
+      .filter((p) => !blocked.has(p.id) && !p.is_template && !isTrashed(pages, p.id))
       .filter((p) => !query || displayTitle(p.title).toLowerCase().includes(query))
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
       .slice(0, 40);

@@ -22,6 +22,7 @@ import { PageTree } from "./PageTree";
 import { IconButton, MenuDivider, MenuItem, Popover } from "./Menu";
 import { SyncStatus } from "./SyncStatus";
 import { openToday } from "../lib/daily";
+import { templatesOf } from "../lib/templates";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 export const modKey = isMac ? "⌘" : "Ctrl";
@@ -32,12 +33,12 @@ export function Sidebar({ onCollapse }: { onCollapse?: () => void }) {
   const favorites = usePages(
     useShallow((s) =>
       Object.values(s.pages)
-        .filter((p) => p.is_favorite && !p.is_archived)
+        .filter((p) => p.is_favorite && !p.is_archived && !p.is_template)
         .sort((a, b) => a.title.localeCompare(b.title))
         .map((p) => p.id),
     ),
   );
-  const hasPages = usePages((s) => Object.values(s.pages).some((p) => !p.is_archived && !p.parent_id));
+  const hasPages = usePages((s) => Object.values(s.pages).some((p) => !p.is_archived && !p.parent_id && !p.is_template));
   const loaded = usePages((s) => s.loaded);
 
   const newPage = () => {
@@ -108,6 +109,8 @@ export function Sidebar({ onCollapse }: { onCollapse?: () => void }) {
             </button>
           )}
         </section>
+
+        <Templates />
       </div>
 
       <div className="safe-bottom border-t border-line px-2 py-2">
@@ -119,6 +122,36 @@ export function Sidebar({ onCollapse }: { onCollapse?: () => void }) {
         </div>
       </div>
     </nav>
+  );
+}
+
+/** Your templates, once you have any. A template opens like a page, to change it. */
+function Templates() {
+  const ids = usePages(useShallow((s) => templatesOf(s.pages).map((p) => p.id)));
+  const navigate = useNavigate();
+  const setSidebarOpen = useUi((s) => s.setSidebarOpen);
+  if (!ids.length) return null;
+  const newTemplate = () => {
+    const id = usePages.getState().createPage(null, { is_template: true });
+    setSidebarOpen(false);
+    navigate(`/p/${id}`);
+  };
+  return (
+    <section className="mt-4" aria-label="Templates">
+      <div className="group flex items-center justify-between pr-1">
+        <SectionLabel>Templates</SectionLabel>
+        <IconButton
+          label="New template"
+          onClick={newTemplate}
+          className="h-6 w-6 opacity-0 group-hover:opacity-100 focus:opacity-100 [@media(pointer:coarse)]:opacity-100"
+        >
+          <Plus size={15} />
+        </IconButton>
+      </div>
+      {ids.map((id) => (
+        <FavoriteRow key={id} id={id} />
+      ))}
+    </section>
   );
 }
 

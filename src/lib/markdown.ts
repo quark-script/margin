@@ -9,6 +9,7 @@ import { displayTitle } from "./text";
 import type { Block } from "./types";
 import { mapBlocks, mapInline } from "./blockTree";
 import { childrenOf, isTrashed, usePages } from "../store/pages";
+import { templatesOf } from "./templates";
 
 // Placeholder URLs that survive the Markdown parser; replaced after parsing.
 const PAGE_URL = "https://page.margin.invalid/";
@@ -37,8 +38,8 @@ const link = (text: string, href: string) => ({ type: "link", href, content: [{ 
 
 /**
  * Every page outside the trash as Markdown in a .zip, nested like the sidebar (a page with
- * sub-pages becomes `Title.md` next to a `Title/` folder, as in Obsidian). Links become
- * `[[Title]]`, images are saved under `attachments/`.
+ * sub-pages becomes `Title.md` next to a `Title/` folder, as in Obsidian), and templates in a
+ * `Templates/` folder. Links become `[[Title]]`, images are saved under `attachments/`.
  */
 export async function exportPages(): Promise<ExportResult> {
   const { pages } = usePages.getState();
@@ -52,8 +53,16 @@ export async function exportPages(): Promise<ExportResult> {
       paths.set(p.id, { dir, name });
       place(p.id, `${dir}${name}/`);
     }
+    return used;
   };
-  place(null, "");
+  const topLevel = place(null, "");
+  const templates = templatesOf(pages);
+  if (templates.length) {
+    // Named apart from the top-level pages, whose sub-pages have folders of the same names.
+    const dir = `${nameFor("Templates", topLevel)}/`;
+    const used = new Set<string>();
+    for (const t of templates) paths.set(t.id, { dir, name: nameFor(t.title, used) });
+  }
 
   let missingImages = 0;
   const attachments = new Map<string, string>();

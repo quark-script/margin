@@ -466,6 +466,7 @@ export const usePages = create<State>((set, get) => {
             position: p.position,
             is_favorite: p.is_favorite,
             is_archived: p.is_archived,
+            is_template: p.is_template ?? false,
             created_at: p.created_at,
           };
           if (!carry.has(p.id)) return row;
@@ -691,6 +692,7 @@ export const usePages = create<State>((set, get) => {
         position,
         is_favorite: false,
         is_archived: false,
+        is_template: false,
         archived_at: null,
         created_at: now,
         updated_at: now,
@@ -924,9 +926,10 @@ export function isTrashed(pages: Record<string, Page>, id: string): boolean {
   return false;
 }
 
+/** The pages inside a page, or at the top level, in order. Templates aren't part of the tree. */
 export function childrenOf(pages: Record<string, Page>, parentId: string | null) {
   return Object.values(pages)
-    .filter((p) => p.parent_id === parentId && !p.is_archived)
+    .filter((p) => p.parent_id === parentId && !p.is_archived && !p.is_template)
     .sort((a, b) => a.position - b.position || a.created_at.localeCompare(b.created_at));
 }
 

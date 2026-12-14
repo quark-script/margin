@@ -57,9 +57,16 @@ function pathOf(tree: Tree, id: string) {
   return names.join(" › ");
 }
 
+/** Pages an agent comes across: outside the trash, and not templates, which only new pages in Margin start from. */
+function findable(tree: Tree, id: string) {
+  const p = tree.get(id);
+  return Boolean(p && !p.is_template && !trashed(tree, id));
+}
+
+/** The pages inside a page, or at the top level, as the page tree has them. */
 function childrenOf(tree: Tree, parent: string | null) {
   return [...tree.values()]
-    .filter((p) => p.parent_id === parent && !trashed(tree, p.id))
+    .filter((p) => p.parent_id === parent && findable(tree, p.id))
     .sort((a, b) => a.position - b.position || a.created_at.localeCompare(b.created_at));
 }
 
@@ -197,7 +204,7 @@ export function registerTools(server: McpServer, ctx: Context) {
     },
     run(ctx, false, async ({ query, limit }: { query: string; limit?: number }) => {
       const [hits, tree] = await Promise.all([store.search(query, limit ?? 10), loadTree(store)]);
-      const found = hits.filter((h) => tree.has(h.id) && !trashed(tree, h.id));
+      const found = hits.filter((h) => findable(tree, h.id));
       if (!found.length) return `No pages match "${query}".`;
       const rows = found.map((h, i) => {
         const snippet = (h.snippet ?? "").replace(/\s+/g, " ").trim();
@@ -218,7 +225,7 @@ export function registerTools(server: McpServer, ctx: Context) {
     run(ctx, false, async ({ limit }: { limit?: number }) => {
       const tree = await loadTree(store);
       const pages = [...tree.values()]
-        .filter((p) => !trashed(tree, p.id))
+        .filter((p) => findable(tree, p.id))
         .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
         .slice(0, limit ?? 15);
       if (!pages.length) return "There are no pages yet.";
@@ -277,6 +284,7 @@ export function registerTools(server: McpServer, ctx: Context) {
     run(ctx, true, async ({ title, content, parent, icon }: { title: string; content?: string; parent?: string; icon?: string }) => {
       const tree = await loadTree(store);
       const into = parent ? find(tree, parent) : null;
+      if (into?.is_template) throw new ToolError(`"${displayTitle(into.title)}" is a template, and templates can't have pages inside them.`);
       const blocks = content ? await fromMarkdown(content, tree, (id) => trashed(tree, id)) : [];
       const id = crypto.randomUUID();
       await store.insertPage({
@@ -379,7 +387,7 @@ export function registerTools(server: McpServer, ctx: Context) {
       if (!parent) {
         const made = { id: crypto.randomUUID(), parent_id: null, title: DAILY_PARENT_TITLE, icon: "📅", position: nextPosition(tree, null) };
         const { updated_at } = await store.insertPage({ ...made, content: [], search_text: "" });
-        parent = { ...made, is_archived: false, created_at: updated_at, updated_at };
+        parent = { ...made, is_archived: false, is_template: false, created_at: updated_at, updated_at };
         tree.set(parent.id, parent);
       }
       const blocks = await fromMarkdown(append, tree, (id) => trashed(tree, id));
